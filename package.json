@@ -1,0 +1,45 @@
+{
+  "name": "pallas",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test:risk": "tsx scripts/test-risk.ts",
+    "test:risk:live": "tsx scripts/test-risk.ts --live",
+    "simulate": "tsx scripts/simulate.ts",
+    "test:calls": "tsx scripts/test-calls.ts",
+    "test:frontend": "tsx --test app/_pallas/pause.test.ts app/demo/scenario.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run test:frontend && npm run test:risk && npm run simulate && npm run test:calls && npm run test:reaudit && npm run test:telegram",
+    "test:redis:live": "tsx scripts/test-redis-live.ts",
+    "test:reaudit": "tsx scripts/test-reaudit.ts",
+    "test:telegram": "tsx scripts/test-telegram.ts",
+    "telegram:setup": "tsx scripts/telegram-setup.ts",
+    "telegram:test": "tsx scripts/telegram-test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "@upstash/qstash": "^2.13.0",
+    "@upstash/redis": "^1.41.1",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "twilio": "^6.4.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

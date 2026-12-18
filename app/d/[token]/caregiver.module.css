@@ -1,0 +1,45 @@
+.caregiver {
+  --text: #f6f5f1;
+  --card: #141518;
+  --line: #ffffff21;
+  --muted: #b3b7bf;
+  --accent: #d8b47a;
+  --high: #a33131;
+  min-height: 100svh;
+  background: #070809;
+  box-shadow: 0 0 0 100vmax #070809;
+  clip-path: inset(0 -100vmax);
+  font-family: var(--geist), Arial, sans-serif;
+  color: var(--text);
+  line-height: 1.55;
+  padding: clamp(24px, 7vh, 68px) 20px;
+  overflow-wrap: anywhere;
+}
+.caregiver::before {
+  content: "PALLAS";
+  display: block;
+  background: url("/pallas/helmet.svg") no-repeat left center / 28px;
+  padding-left: 37px;
+  font-size: 17px;
+  font-weight: 610;
+  letter-spacing: .18em;
+  line-height: 38px;
+  margin-bottom: 24px;
+}
+.caregiver h1 { font-size: 28px; font-weight: 530; letter-spacing: -.04em; margin-bottom: 18px; }
+.caregiver :global(.banner) { padding: 14px 18px; font-weight: 550; }
+.caregiver :global(.banner.warn) { color: #ffcd8b; background: #322616; }
+.caregiver :global(.banner.error) { color: #ffaca5; background: #381a1a; }
+.caregiver :global(.banner.ok) { color: #a5e4ce; background: #182b26; }
+.caregiver :global(.card) { padding: 20px; }
+.caregiver :global(.small) { font-size: 15px; }
+.caregiver p:last-child { margin-bottom: 0; }
+.caregiver button, .caregiver a { background: #242529; color: var(--text); font-weight: 570; }
+.caregiver :global(button.primary) { background: var(--high); color: white; }
+.caregiver :global(button.secondary), .caregiver :global(a.button) { background: #f6f5f1; color: #070809; }
+.caregiver :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.caregiver button:enabled:hover, .caregiver a:hover { filter: brightness(1.13); }
+@media (prefers-reduced-motion: no-preference) {
+  .caregiver button, .caregiver a { transition: filter .15s, transform .15s; }
+  .caregiver button:enabled:active, .caregiver a:active { transform: scale(.98); }
+}
