@@ -82,6 +82,7 @@ export const telegramSender: AlertSender = {
     try {
       const sent = await tg<{ message_id: number }>("sendMessage", {
         chat_id: chatId,
+        ...(env.telegramThreadId ? { message_thread_id: Number(env.telegramThreadId) } : {}),
         text,
         reply_markup: { inline_keyboard: keyboard },
         disable_web_page_preview: true,

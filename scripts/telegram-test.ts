@@ -20,6 +20,7 @@ export async function telegramTest(print: (line: string) => void = console.log):
   try {
     const sent = await tg<{ message_id: number }>("sendMessage", {
       chat_id: process.env.TELEGRAM_CAREGIVER_CHAT_ID,
+      ...(process.env.TELEGRAM_THREAD_ID ? { message_thread_id: Number(process.env.TELEGRAM_THREAD_ID) } : {}),
       text: "Pallas test message. If you can read this, caregiver alerts will reach you here. The button below does nothing.",
       reply_markup: { inline_keyboard: keyboard },
     });

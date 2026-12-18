@@ -327,6 +327,108 @@ SECTIONS.push([
   },
 ]);
 
+// ---- TG9: webhook log lines: one reason per refused request, never a value ----
+SECTIONS.push([
+  "TG9",
+  async ({ state, pausedCall, connectedCall, goHigh, holdConfirmed, settleBackground, BASE }) => {
+    const { POST } = await import("../app/api/telegram/webhook/route");
+    const SECRET = "webhook-secret-for-tests";
+    const USER = 31337;
+    let seq = 50_000;
+    const post = (body: string, secret: string | null = SECRET) => {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (secret !== null) headers["x-telegram-bot-api-secret-token"] = secret;
+      return POST(new Request(`${BASE}/api/telegram/webhook`, { method: "POST", headers, body }));
+    };
+    const update = (data: string, o: { chat?: number; thread?: number; user?: number; updateId?: number } = {}) =>
+      JSON.stringify({
+        update_id: o.updateId ?? ++seq,
+        callback_query: {
+          id: `cqlog${seq}`,
+          data,
+          from: { id: o.user ?? USER },
+          message: { message_id: 1, chat: { id: o.chat ?? 4242 }, ...(o.thread === undefined ? {} : { message_thread_id: o.thread }) },
+        },
+      });
+    /** Run one request; return the [telegram] webhook lines it printed. */
+    const linesOf = async (fn: () => Promise<unknown>): Promise<string[]> => {
+      const lines: string[] = [];
+      const orig = console.log;
+      console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+      try {
+        await fn();
+        await settleBackground();
+      } finally {
+        console.log = orig;
+      }
+      return lines.filter((l) => l.startsWith("[telegram] webhook"));
+    };
+    const all: string[] = [];
+    const expectReject = async (reason: string, fn: () => Promise<unknown>) => {
+      const got = await linesOf(fn);
+      all.push(...got);
+      check(got.length === 1 && got[0] === `[telegram] webhook rejected: ${reason}`, `rejected: ${reason} -> exactly one reason line`, got);
+    };
+    const refOf = async (A: string) => (await state.getCall(A))!.telegram!.ref as string;
+
+    await expectReject("bad secret", () => post(update("test:noop"), "nope"));
+    await expectReject("bad secret", () => post(update("test:noop"), null));
+    await expectReject("invalid body", () => post("not json"));
+    await expectReject("not a button press", () => post(JSON.stringify({ update_id: ++seq, message: { text: "/start", chat: { id: 4242 } } })));
+    await expectReject("wrong chat", () => post(update("test:noop", { chat: 999 })));
+    {
+      await post(update("test:noop", { updateId: 60_001 }));
+      await expectReject("duplicate update", () => post(update("test:noop", { updateId: 60_001 })));
+    }
+    {
+      const { A } = await pausedCall();
+      process.env.TELEGRAM_THREAD_ID = "77";
+      const sentBefore = tgCalls.length;
+      await pausedCall();
+      const sent = tgCalls.slice(sentBefore).find((c) => c.method === "sendMessage");
+      check(sent?.body.message_thread_id === 77, "TELEGRAM_THREAD_ID set: the alert goes to that topic", sent?.body.message_thread_id);
+      await expectReject("wrong thread", () => post(update("g:zzzzzzzz:e", { thread: 78 })));
+      await expectReject("wrong thread", () => post(update("test:noop")));
+      const ok = await linesOf(() => post(update("test:noop", { thread: 77 })));
+      check(ok.length === 1 && ok[0] === "[telegram] webhook accepted: test button", "matching thread accepted", ok);
+      delete process.env.TELEGRAM_THREAD_ID;
+
+      process.env.TELEGRAM_ALLOWED_USER_IDS = `1, ${USER}`;
+      await expectReject("unknown user", () => post(update(`g:${"x".repeat(8)}:e`, { user: 999 })));
+      const ok2 = await linesOf(() => post(update("test:noop", { user: USER })));
+      check(ok2[0] === "[telegram] webhook accepted: test button", "allowed user accepted", ok2);
+      delete process.env.TELEGRAM_ALLOWED_USER_IDS;
+      check(!(await state.getCall(A))?.decision, "wrong thread / unknown user: no decision taken");
+    }
+    await expectReject("unknown or expired callback", () => post(update("../../etc")));
+    await expectReject("unknown or expired callback", () => post(update("g:AAAAAAAA:e")));
+    {
+      const { A } = await pausedCall();
+      await state.updateCall(A, { ended: true });
+      await expectReject("unknown or expired callback", async () => post(update(`g:${await refOf(A)}:e`)));
+    }
+    {
+      // Hold confirmed but B not yet at the warning.
+      const { A } = await connectedCall();
+      await goHigh(A);
+      await holdConfirmed(A);
+      const ref = (await state.getCall(A))?.telegram?.ref;
+      if (ref) await expectReject("not ready", () => post(update(`g:${ref}:e`)));
+      else check(false, "not ready: alert with a ref was sent");
+    }
+    for (const [code, action] of [["e", "end"], ["t", "talk"], ["r", "reconnect"]] as const) {
+      const { A } = await pausedCall();
+      const ref = await refOf(A);
+      const got = await linesOf(() => post(update(`g:${ref}:${code}`)));
+      all.push(...got);
+      check(got.length === 1 && got[0] === `[telegram] webhook accepted: action=${action} call=${A}`, `accepted: action=${action} with the call id`, got);
+      if (code === "e") await expectReject("already handled", () => post(update(`g:${ref}:r`)));
+    }
+    const leaks = all.filter((l) => l.includes(SECRET) || l.includes("4242") || l.includes(String(USER)) || /g:|[A-Za-z0-9_-]{8}:[etr]/.test(l) || l.includes("nope"));
+    check(all.length > 0 && leaks.length === 0, "no secret, chat id, user id, ref or callback data in any webhook log line", leaks);
+  },
+]);
+
 // ---- TG4: the message follows the confirmed outcome ----
 SECTIONS.push([
   "TG4",
@@ -511,6 +613,17 @@ SECTIONS.push([
       check(tgProblems().length === 0, "group chat id (negative) accepted");
       process.env.TELEGRAM_WEBHOOK_SECRET = "short";
       check(tgProblems().some((p) => /TELEGRAM_WEBHOOK_SECRET must be/.test(p)), "weak / invalid webhook secret reported");
+      restore();
+      process.env.TELEGRAM_THREAD_ID = "topic";
+      process.env.TELEGRAM_ALLOWED_USER_IDS = "12,@maria";
+      check(
+        tgProblems().some((p) => /TELEGRAM_THREAD_ID must be/.test(p)) && tgProblems().some((p) => /TELEGRAM_ALLOWED_USER_IDS must be/.test(p)),
+        "non-numeric thread id / allowed user ids reported",
+        tgProblems(),
+      );
+      process.env.TELEGRAM_THREAD_ID = "77";
+      process.env.TELEGRAM_ALLOWED_USER_IDS = "12, 34";
+      check(tgProblems().length === 0, "numeric thread id and user id list accepted", tgProblems());
       check(!configProblems().join(" ").includes("TEST-TOKEN"), "problems never contain the token");
     } finally {
       restore();
