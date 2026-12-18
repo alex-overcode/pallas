@@ -60,6 +60,12 @@ export function configProblems(): string[] {
     if (secret && !/^[A-Za-z0-9_-]{16,256}$/.test(secret)) {
       problems.push("TELEGRAM_WEBHOOK_SECRET must be 16-256 characters of A-Z, a-z, 0-9, _ and -");
     }
+    const thread = process.env.TELEGRAM_THREAD_ID?.trim();
+    if (thread && !/^\d{1,20}$/.test(thread)) problems.push("TELEGRAM_THREAD_ID must be a numeric forum topic id");
+    const users = process.env.TELEGRAM_ALLOWED_USER_IDS?.trim();
+    if (users && !/^\d{1,20}(\s*,\s*\d{1,20})*$/.test(users)) {
+      problems.push("TELEGRAM_ALLOWED_USER_IDS must be a comma list of numeric Telegram user ids");
+    }
   }
   return problems;
 }
@@ -118,6 +124,17 @@ export const env = {
   },
   get telegramWebhookSecret() {
     return process.env.TELEGRAM_WEBHOOK_SECRET || "";
+  },
+  /** Optional: forum topic (message_thread_id) the alerts go to; presses from other topics are refused. */
+  get telegramThreadId() {
+    return (process.env.TELEGRAM_THREAD_ID || "").trim();
+  },
+  /** Optional: Telegram user ids allowed to press the buttons. Empty = anyone in the chat. */
+  get telegramAllowedUserIds(): string[] {
+    return (process.env.TELEGRAM_ALLOWED_USER_IDS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
   },
   get caregiverName() {
     return optional("CAREGIVER_NAME", "your family");
