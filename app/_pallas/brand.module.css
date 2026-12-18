@@ -1,0 +1,12 @@
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .55em;
+  color: #f6f5f1;
+  font-size: var(--brand-size, 22px);
+  font-weight: 600;
+  letter-spacing: .19em;
+  line-height: 1;
+  text-decoration: none;
+}
+.brand img { height: 1.68em; width: auto; }

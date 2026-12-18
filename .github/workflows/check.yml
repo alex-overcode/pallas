@@ -1,0 +1,30 @@
+# Runs every offline check on each push and pull request:
+# typecheck, lint, test:frontend, test:risk, simulate, test:calls,
+# test:reaudit, test:telegram. No secrets needed: Twilio, Upstash, QStash
+# and Claude are replaced by fakes. Live checks (test:risk:live,
+# test:redis:live) are not run here.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
