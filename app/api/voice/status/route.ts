@@ -66,28 +66,92 @@ function sequence(p: Params): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** How many conference SequenceNumbers to keep for exact-repeat dedup. */
+const CONF_SEEN_CAP = 100;
+
+/** Hold / unhold only: ordered per participant. Leave is never skipped for ordering. */
+const HOLD_UNHOLD_EVENTS = new Set(["participant-hold", "participant-unhold"]);
+
+/** True when the old global high-water-mark dedup would have dropped this SequenceNumber. */
+export function oldConfHighWaterWouldDrop(confSeq: number | undefined, seq: number): boolean {
+  return confSeq !== undefined && seq <= confSeq;
+}
+
+/** Key for the per-participant hold/unhold watermark (label preferred, else CallSid). */
+function holdUnholdKey(leg: "caller" | "protected" | null, p: Params): string | null {
+  if (leg) return leg;
+  return p.CallSid || null;
+}
+
+/** B is outside the conference hearing one of our messages (not a fresh join). */
+const PROTECTED_OUTSIDE_CONF = new Set(["warning", "waiting", "on_hold", "calling_caregiver", "with_caregiver"]);
+
 async function onConferenceEvent(id: string, p: Params) {
   const event = p.StatusCallbackEvent;
   const seq = sequence(p);
-  let stale = false;
+  let skipped = false;
 
   const r = await transition(id, (c) => {
-    stale = seq !== null && c.confSeq !== undefined && seq <= c.confSeq;
-    if (stale) return null;
-    const patch: Patch = seq !== null ? { confSeq: seq } : {};
-    if (p.ConferenceSid && (!c.conferenceSid || event === "conference-start")) patch.conferenceSid = p.ConferenceSid;
+    const seen = Array.isArray(c.confSeen) ? c.confSeen.map(Number).filter((n) => Number.isFinite(n)) : [];
+    // Exact repeats only for the conference stream (not a high-water mark).
+    if (seq !== null && seen.includes(seq)) {
+      skipped = true;
+      return null;
+    }
     const leg = who(c, p);
+    // Hold/unhold only: refuse a SequenceNumber older than this participant's watermark.
+    // participant-leave is never skipped here (terminal; exact-repeat dedup handles copies).
+    if (event && HOLD_UNHOLD_EVENTS.has(event) && seq !== null) {
+      const key = holdUnholdKey(leg, p);
+      const prev = key ? c.holdUnholdSeq?.[key] : undefined;
+      if (prev !== undefined && seq < prev) {
+        skipped = true;
+        return null;
+      }
+    }
+
+    const patch: Patch = {};
+    if (seq !== null) {
+      patch.confSeen = [...seen, seq].slice(-CONF_SEEN_CAP);
+      if (event && HOLD_UNHOLD_EVENTS.has(event)) {
+        const key = holdUnholdKey(leg, p);
+        if (key) {
+          const prev = c.holdUnholdSeq?.[key] ?? 0;
+          patch.holdUnholdSeq = { ...(c.holdUnholdSeq ?? {}), [key]: Math.max(prev, seq) };
+        }
+      }
+    }
+    if (p.ConferenceSid && (!c.conferenceSid || event === "conference-start")) patch.conferenceSid = p.ConferenceSid;
     const pending = c.pending?.action;
 
     switch (event) {
+      case "conference-start":
+        // Twilio may deliver this before participant-join callbacks. Both legs are
+        // in the room: reconcile state so HIGH / hold are not stuck on "waiting".
+        if (!c.conferenceStartedAt) patch.conferenceStartedAt = Date.now();
+        if (!c.ended) {
+          if (c.caller !== "held" && c.caller !== "ended") patch.caller = "connected";
+          if (c.protected !== "ended" && !PROTECTED_OUTSIDE_CONF.has(c.protected)) {
+            patch.protected = "connected";
+            if (!c.protectedJoinedAt) patch.protectedJoinedAt = Date.now();
+          }
+        }
+        break;
+
       case "participant-join":
         if (c.ended) break;
-        if (leg === "caller" && c.caller !== "held") {
-          patch.caller = c.protected === "connected" ? "connected" : "waiting";
+        if (leg === "caller") {
+          // A late join must not undo a hold or an end.
+          if (c.caller === "held" || c.caller === "ended") break;
+          patch.caller = c.protected === "connected" || patch.protected === "connected" ? "connected" : "waiting";
         } else if (leg === "protected") {
           if (c.protected === "ended") break; // a delayed join must not bring an ended B back
+          // A join means B is in the conference (including after Reconnect from warning/wait).
+          // Exact-repeat SequenceNumber dedup drops a delayed copy of the initial join after warn.
           patch.protected = "connected";
           if (!c.protectedJoinedAt) patch.protectedJoinedAt = Date.now();
+          // conference-start may have been lost: B joining means the conference is up.
+          if (!c.conferenceStartedAt) patch.conferenceStartedAt = Date.now();
           if (c.caller === "waiting") patch.caller = "connected";
           if (pending === "reconnect" && c.caller !== "held") patch.pending = null;
           if (c.decision?.action === "reconnect" && c.caller !== "held") patch.decision = { ...c.decision, status: "confirmed" };
@@ -95,14 +159,14 @@ async function onConferenceEvent(id: string, p: Params) {
         break;
 
       case "participant-hold":
-        if (c.ended || leg !== "caller") break;
+        if (c.ended || leg !== "caller" || c.caller === "ended") break;
         Object.assign(patch, heldPatch(c));
         if (pending === "hold") patch.pending = null;
         patch.warnAfterHold = null; // one-shot: consumed by this event (HDEL)
         break;
 
       case "participant-unhold":
-        if (c.ended || leg !== "caller") break;
+        if (c.ended || leg !== "caller" || c.caller === "ended") break;
         patch.caller = "connected";
         patch.heldAt = null;
         // Reconnect is confirmed when the caller is off hold and B is back in the room.
@@ -125,7 +189,7 @@ async function onConferenceEvent(id: string, p: Params) {
   });
 
   if (!r) return;
-  if (stale) {
+  if (skipped) {
     await log(id, `Ignored a repeated or late Twilio event (${event} #${seq})`);
     return;
   }
