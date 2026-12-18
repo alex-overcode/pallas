@@ -1006,6 +1006,108 @@ async function main() {
     }
   }
 
+  // ---- Conference SequenceNumbers out of order (production c6af55) ----
+  // Twilio delivers conference callbacks concurrently. A high-water mark on
+  // SequenceNumber dropped protected join #2 after conference-start #3, left
+  // the caller on "waiting", and onHighRisk returned without holding.
+  console.log("Conference SequenceNumber out of order");
+  {
+    const { oldConfHighWaterWouldDrop } = await import("../app/api/voice/status/route");
+    const confSeq = (id: string, p: Record<string, string>) =>
+      status.POST(twilioPost(`/api/voice/status?callId=${id}`, { ConferenceSid: CONF, ...p }));
+
+    /** Production order: caller join #1, conference-start #3, protected join #2, then HIGH. */
+    {
+      const A = sid("CA", ++seq);
+      await incoming.POST(twilioPost("/api/voice/incoming", { CallSid: A, From: "+43699000000" }));
+      await settleBackground();
+      const B = (await state.getCall(A))!.protectedSid!;
+      await confSeq(A, { StatusCallbackEvent: "participant-join", CallSid: A, ParticipantLabel: "caller", SequenceNumber: "1" });
+      await confSeq(A, { StatusCallbackEvent: "conference-start", SequenceNumber: "3" });
+      let call = await state.getCall(A);
+      check(call?.caller === "connected" && call?.protected === "connected", "conference-start reconciles both legs to connected", {
+        caller: call?.caller,
+        protected: call?.protected,
+      });
+      check(oldConfHighWaterWouldDrop(call?.confSeq, 2) === true, "mutation: old high-water mark would drop protected join #2 after start #3", call?.confSeq);
+      await confSeq(A, { StatusCallbackEvent: "participant-join", CallSid: B, ParticipantLabel: "protected", SequenceNumber: "2" });
+      call = await state.getCall(A);
+      check(call?.caller === "connected" && call?.protected === "connected", "out-of-order protected join #2 still applies", {
+        caller: call?.caller,
+        protected: call?.protected,
+        confSeen: call?.confSeen,
+      });
+      const ignoreJoin = (await state.getLog(A)).filter((e) => /Ignored a repeated or late Twilio event \(participant-join #2\)/.test(e));
+      check(ignoreJoin.length === 0, "protected join #2 is not ignored as stale");
+      await goHigh(A);
+      call = await state.getCall(A);
+      check(!!call?.highAt && count(holdRe(A)) === 1, "HIGH after ooo join holds the caller", { highAt: call?.highAt, holds: count(holdRe(A)) });
+      check((await state.getLog(A)).some((e) => /HIGH risk: holding the caller/.test(e)), "HIGH logs the hold (not a silent return)");
+      await holdEvent(A);
+      call = await state.getCall(A);
+      check(!!call?.token && call.sms === "sent", "caregiver alert sent after the hold is confirmed", { token: !!call?.token, sms: call?.sms });
+      // Exact repeat of join #2 must still be dropped.
+      const before = requests.length;
+      await confSeq(A, { StatusCallbackEvent: "participant-join", CallSid: B, ParticipantLabel: "protected", SequenceNumber: "2" });
+      check(requests.length === before, "exact repeat of join #2 changes nothing");
+      check((await state.getLog(A)).some((e) => /Ignored a repeated or late Twilio event \(participant-join #2\)/.test(e)), "exact repeat is logged as ignored");
+    }
+
+    /** Every order of the three conference events ends connected; HIGH still holds. */
+    const orders: number[][] = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    for (const order of orders) {
+      const A = sid("CA", ++seq);
+      await incoming.POST(twilioPost("/api/voice/incoming", { CallSid: A, From: "+43699000000" }));
+      await settleBackground();
+      const B = (await state.getCall(A))!.protectedSid!;
+      const steps: Record<string, string>[] = [
+        { StatusCallbackEvent: "participant-join", CallSid: A, ParticipantLabel: "caller", SequenceNumber: "1" },
+        { StatusCallbackEvent: "conference-start", SequenceNumber: "3" },
+        { StatusCallbackEvent: "participant-join", CallSid: B, ParticipantLabel: "protected", SequenceNumber: "2" },
+      ];
+      for (const i of order) await confSeq(A, steps[i]);
+      const call = await state.getCall(A);
+      check(
+        call?.caller === "connected" && call?.protected === "connected",
+        `shuffled conference events [${order.join(",")}] -> both connected`,
+        { caller: call?.caller, protected: call?.protected },
+      );
+      await goHigh(A);
+      check(count(holdRe(A)) === 1 && !!(await state.getCall(A))?.highAt, `shuffled [${order.join(",")}] then HIGH -> hold`);
+    }
+
+    /** onHighRisk never returns silently; waiting + conference already up still holds. */
+    {
+      const { A } = await connectedCall();
+      await state.updateCall(A, { caller: "waiting" });
+      check((await state.getCall(A))?.caller === "waiting" && !!(await state.getCall(A))?.conferenceSid, "setup: caller waiting with conferenceSid");
+      await goHigh(A);
+      const call = await state.getCall(A);
+      check(call?.caller === "connected" && !!call.highAt && count(holdRe(A)) === 1, "HIGH while waiting but conference up: promote and hold", {
+        caller: call?.caller,
+        highAt: call?.highAt,
+      });
+      check((await state.getLog(A)).some((e) => /HIGH risk: holding the caller/.test(e)), "waiting+conference HIGH is logged");
+    }
+    {
+      const { onHighRisk } = await import("../lib/decision");
+      const { A } = await connectedCall();
+      await goHigh(A);
+      const holds = count(holdRe(A));
+      // analyzeCall pauses after highAt; call onHighRisk directly to assert the refusal log.
+      await onHighRisk((await state.getCall(A))!);
+      check(count(holdRe(A)) === holds, "second HIGH does not hold again");
+      check((await state.getLog(A)).some((e) => /HIGH risk: not holding \(already high\)/.test(e)), "refused HIGH logs the reason");
+    }
+  }
+
   // ---- Repo hygiene: no real phone numbers in examples ----
   console.log("Placeholder numbers");
   {

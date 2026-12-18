@@ -130,7 +130,16 @@ export interface CallState {
   id: string; // = CallSid of the caller's leg (A)
   /** Version, +1 on every write: transition() only applies a change to the version it read. */
   v?: number;
-  /** Last Twilio SequenceNumber applied per stream: drops duplicate and out-of-order callbacks. */
+  /**
+   * Conference SequenceNumbers already applied (exact-repeat dedup). Twilio can
+   * deliver callbacks out of order; a lower number must still be applied once.
+   */
+  confSeen?: number[];
+  /**
+   * Highest conference SequenceNumber applied. Used only to order hold / unhold /
+   * leave (a late older hold must not re-hold after a newer unhold). Joins and
+   * conference-start may have a lower SequenceNumber and still apply.
+   */
   confSeq?: number;
   protectedSeq?: number;
   createdAt: number;
