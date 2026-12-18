@@ -36,8 +36,8 @@ export class ActionError extends Error {
   }
 }
 
-/** B is outside the conference, hearing one of our messages. */
-export const PROTECTED_OUTSIDE = ["warning", "waiting"] as const;
+/** B is outside the conference: hearing one of our messages, or talking to the Pallas agent. */
+export const PROTECTED_OUTSIDE = ["warning", "waiting", "with_agent"] as const;
 const isOutside = (call: CallState) => (PROTECTED_OUTSIDE as readonly string[]).includes(call.protected);
 
 /** The conference SID comes with the first conference event; look it up if it hasn't arrived yet. */
@@ -186,20 +186,23 @@ export async function holdCaller(
   return "requested";
 }
 
-/** Send B to the recorded warning. Only after the hold is confirmed, so the caller never hears it. */
-export async function warnProtected(call: CallState, by: Actor = "operator"): Promise<void> {
+/**
+ * Send B to the recorded warning (or, in the HIGH flow with PALLAS_ENABLED, to
+ * the Pallas agent). Only after the hold is confirmed, so the caller never hears it.
+ */
+export async function warnProtected(call: CallState, by: Actor = "operator", target: "warn" | "pallas" = "warn"): Promise<void> {
   const { call: c, at } = await claim(call.id, "warn", by, (c) => {
     if (c.caller !== "held") throw new ActionError("Hold the caller first: the warning plays only while the caller is on hold");
     if (!c.protectedSid || c.protected === "ended") throw new ActionError(`${env.protectedName}'s phone is not connected`);
     if (isOutside(c)) throw new ActionError(`${env.protectedName} is already hearing the warning`);
   });
   try {
-    await redirectProtected(c, "warn");
+    await redirectProtected(c, target);
   } catch (err) {
     await unclaim(call.id, at, `warn: ${errorText(err)}`);
     throw asActionError(err);
   }
-  await log(call.id, "Warning requested for the protected person");
+  await log(call.id, target === "pallas" ? "Pallas agent requested for the protected person" : "Warning requested for the protected person");
 }
 
 /** Take the caller off hold and bring B back into the conference. */
@@ -209,7 +212,8 @@ export async function reconnect(call: CallState, by: Actor = "operator"): Promis
     if (c.caller !== "held" && !isOutside(c)) throw new ActionError("Nothing to reconnect: the call is not paused");
   });
   // Where B is while outside: brought back there if the caller cannot be taken off hold.
-  const outsideAt = c.protected === "on_hold" ? "hold-please" : c.protected === "warning" || c.protected === "waiting" ? "wait" : null;
+  // From the agent, B goes to the waiting loop (the agent's leg is gone once B was moved).
+  const outsideAt = c.protected === "on_hold" ? "hold-please" : isOutside(c) ? "wait" : null;
   let bRejoined = false;
   try {
     const sid = await conferenceSid(c);
@@ -301,14 +305,20 @@ export async function scheduleCleanup(callId: string): Promise<void> {
  * Ending A never depends on B's redirect: a failed redirect is recorded, A is ended anyway,
  * and A's hang-up is retried until Twilio confirms it (throws otherwise).
  */
-export async function endCallerAndTell(call: CallState, next: "ended" | "ended-timeout" | "caregiver"): Promise<void> {
-  if (call.protectedSid && call.protected !== "ended") {
+export async function endCallerAndTell(
+  call: CallState,
+  next: "ended" | "ended-timeout" | "caregiver",
+  opts: { keepProtected?: boolean } = {},
+): Promise<void> {
+  // keepProtected: B stays where it is (the timeout while B talks to the Pallas agent);
+  // B's next TwiML (pallas-done) follows the decision.
+  if (call.protectedSid && call.protected !== "ended" && !opts.keepProtected) {
     // Redirect B first: it leaves the conference, so ending A cannot drop B.
     // If it fails, B's waiting loop delivers the same message on its next round.
     await redirectProtectedOrRecord(call, next);
   }
   await hangUpConfirmed(call.callerSid);
-  await log(call.id, `Caller disconnected, protected person -> ${next}`);
+  await log(call.id, opts.keepProtected ? `Caller disconnected, protected person stays with the Pallas agent -> ${next} afterwards` : `Caller disconnected, protected person -> ${next}`);
 }
 
 /** A pending action Twilio never confirmed: clear it and say so, instead of "pending" forever. */
@@ -338,22 +348,25 @@ export type Refusal = { status: number; error: string };
  */
 export async function claimDecision(
   id: string,
-  action: CaregiverAction,
+  action: CaregiverAction | ((c: CallState) => CaregiverAction),
   by: DecisionState["by"],
   check: (c: CallState) => Refusal | null,
 ): Promise<{ decision: DecisionState; call: CallState } | (Refusal & { call?: CallState })> {
-  const decision: DecisionState = { action, by, at: Date.now(), status: "sending" };
-  let pauseOf = "";
+  const at = Date.now();
+  let decision: DecisionState | null = null;
   let refusal: Refusal | null = null;
   const r = await transition(id, (c) => {
     refusal =
       decisionInForce(currentDecision(c)) ? { status: 409, error: "A decision has already been made" } : check(c);
-    pauseOf = c.pauseId ?? "";
-    return refusal ? null : { decision: { ...decision, ...(pauseOf ? { pauseId: pauseOf } : {}) } };
+    if (refusal) return null;
+    // Resolved in the same atomic step as the claim (the timeout's action depends on where B is).
+    const chosen = typeof action === "function" ? action(c) : action;
+    decision = { action: chosen, by, at, status: "sending", ...(c.pauseId ? { pauseId: c.pauseId } : {}) };
+    return { decision };
   });
   if (!r) return { status: 404, error: "Call not found" };
   if (refusal) return { ...(refusal as Refusal), call: r.after };
-  return { decision: { ...decision, ...(pauseOf ? { pauseId: pauseOf } : {}) }, call: r.after };
+  return { decision: decision!, call: r.after };
 }
 
 const RANK = { sending: 0, sent: 1, confirmed: 2, failed: 0 } as const;

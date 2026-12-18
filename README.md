@@ -8,7 +8,7 @@ Pallas listens to phone calls to an older adult, spots signs of a scam, and puts
 2. The server dials the protected person (B) into the same conference (`/api/voice/twiml/join`).
 3. Twilio posts A’s phrases to `/api/transcription`. Each final phrase runs the risk engine (at most once every 2 s per call).
 4. Risk engine: rules (`lib/risk/rules.ts`) + Claude (`lib/risk/claude.ts`, 5 s timeout) → policy (`lib/risk/policy.ts`).
-5. On HIGH (once per call): hold A → after Twilio confirms, B hears a private warning and soft music → the caregiver gets an alert with a link to `/d/<token>`.
+5. On HIGH (once per call): hold A → after Twilio confirms, B hears a private warning and soft music (or, with `PALLAS_ENABLED=true`, talks to the Pallas voice agent — see below) → the caregiver gets an alert with a link to `/d/<token>`.
 6. The caregiver chooses **End the call**, **Talk to …**, or **Reconnect**. No answer within 90 s ends the caller’s leg automatically.
 
 The operator page `/operator` (password `OPERATOR_PASSWORD`) shows status, live transcript, risk level with reasons, event log, and four buttons: Hold caller, Warn, Reconnect, End. Statuses change only after Twilio confirms them; errors surface on the page.
@@ -25,7 +25,7 @@ app/
   d/[token]/page.tsx                 caregiver decision page (mobile)
   api/voice/incoming/route.ts        inbound call → TwiML (conference + transcription), dial B
   api/voice/status/route.ts          conference and leg status; confirms actions
-  api/voice/twiml/[action]/route.ts  join, warn, wait, wait-loop, ended, caregiver, music
+  api/voice/twiml/[action]/route.ts  join, warn, wait, wait-loop, ended, caregiver, pallas, pallas-done, music
   api/transcription/route.ts         Twilio transcript → Redis → risk engine
   api/decision/route.ts              caregiver page: state and decisions
   api/calls/[id]/route.ts            call state for the operator (id=current → latest)
@@ -33,6 +33,7 @@ app/
   api/internal/cleanup/route.ts      30 s after end: both legs closed and confirmed
   api/operator/action/route.ts       operator buttons
   api/telegram/webhook/route.ts      Telegram button presses
+  api/pallas/context/route.ts        context for the Pallas voice agent (GET, X-Pallas-Secret)
 lib/
   twilio.ts      client, signature check, TwiML
   state.ts       Redis call state (24 h TTL); transition() is the only phase change
@@ -121,6 +122,42 @@ The message uses fixed text and category labels only — no transcript, no phone
 6. Smoke test: `TELEGRAM_BOT_TOKEN=... TELEGRAM_CAREGIVER_CHAT_ID=... npm run telegram:test` — a test message with a **Test button** arrives; pressing it answers “Test button works ✓” when the webhook and secret match.
 
 The webhook always answers 200 (otherwise Telegram retries) but does nothing without a matching `X-Telegram-Bot-Api-Secret-Token` or when the press is not from `TELEGRAM_CAREGIVER_CHAT_ID`. Optional: `TELEGRAM_THREAD_ID` (alerts go to that forum topic; presses from other topics are refused) and `TELEGRAM_ALLOWED_USER_IDS` (comma list; only these users may press). Every refused request logs one line with the reason only — `[telegram] webhook rejected: bad secret` (or `wrong chat`, `wrong thread`, `unknown user`, `unknown or expired callback`, …) — and an accepted press logs `[telegram] webhook accepted: action=end call=<call id>`. No secret, chat id, user id or callback data is logged. If presses do nothing and Vercel shows no such lines at all, the webhook points elsewhere: check `getWebhookInfo`. Re-run `telegram:setup` after changing the deploy URL or secret. While a webhook is set, `getUpdates` does not work — that is why the setup script deletes it first.
+
+## Pallas voice agent (optional)
+
+With `PALLAS_ENABLED=true`, the protected person talks to the Pallas voice agent while the caller is on hold, instead of hearing the recorded warning. Off by default; with `PALLAS_ENABLED=false` (or unset) the flow is exactly as described above.
+
+| Variable | Meaning |
+|---|---|
+| `PALLAS_ENABLED` | `true` turns the agent on. Default `false`. |
+| `PALLAS_DIAL_TARGET` | The agent: an E.164 number (`+43…`, dialled as `<Number>`) or a `sip:` URI (`<Sip>`). |
+| `PALLAS_API_SECRET` | Shared secret the agent sends in `X-Pallas-Secret` to read its context. |
+| `PALLAS_ANSWER_TIMEOUT_SECONDS` | Ring time for the agent before the recorded warning takes over. Default `10`. |
+
+If `PALLAS_ENABLED=true` but the target or the secret is missing (or the target is neither E.164 nor `sip:`), the server logs `[pallas] … using the recorded warning` at start and on every HIGH call, and uses the recorded warning. It does not refuse to start.
+
+Flow:
+
+1. After a HIGH hold is confirmed, B is redirected to `/api/voice/twiml/pallas`: `<Dial>` the target with `timeout` = `PALLAS_ANSWER_TIMEOUT_SECONDS`, `callerId` = `TWILIO_PHONE_NUMBER`, `hangupOnStar` (B can press `*` to leave), `timeLimit` 600 s, `action` = `/api/voice/twiml/pallas-done`. B's leg is `with_agent`; the operator page, the caregiver page and the Telegram alert show “Maria is talking to Pallas” (the Telegram buttons stay).
+2. `/api/voice/twiml/pallas-done`:
+   - agent did not answer (`busy`, `no-answer`, `failed`, `canceled`): the recorded warning, then the waiting loop (`Pallas agent unavailable: <status>`);
+   - agent answered and the call is over (the agent hung up or B pressed `*`): if nobody has decided yet, B is put through to the caregiver exactly like **Talk to …**, with actor `pallas` (`Pallas agent finished -> connecting caregiver`). The caller is ended — or, if the caller already hung up while B talked to the agent, B is still put through to the caregiver;
+   - a decision already exists (caregiver, operator or the timeout's "talk"): that is followed, as in every waiting loop. The first decision wins; repeated callbacks change nothing. B is never reconnected to the caller by the agent's end;
+   - caller gone and the agent never answered: B hears that the caller left, as before.
+3. The caregiver's End / Talk / Reconnect interrupt the agent: they redirect B's leg, which ends the agent call.
+4. The 90 s timeout does **not** interrupt the agent. While B is with the agent it records `talk` (by `timeout`), ends only the caller's leg and leaves B with Pallas; when the agent call ends (answered or not), `pallas-done` follows that decision and B is put through to the caregiver. Telegram, the caregiver page and the operator page say so. Without the waiting loop, the timeout is triggered by the QStash job (scheduled with the alert, as before) and by the operator and caregiver page polls. If `QSTASH_TOKEN` is not set, the call's event log says that the timeout relies on the page polls while B talks to Pallas.
+
+Agent context: `GET /api/pallas/context` with header `X-Pallas-Secret: <PALLAS_API_SECRET>` (compared in constant time; anything else → 401, and one log line with the reason only). Redis only, no Claude or Twilio calls. Answer:
+
+```json
+{ "protected_name": "Maria", "caregiver_name": "Anna", "risk_level": "HIGH",
+  "risk_summary": "The caller asks to move or hand over money; asks for codes or passwords.",
+  "caregiver_decision": "none" }
+```
+
+`risk_summary` uses the fixed category labels only — no transcript, no phone numbers. `caregiver_decision` is `none`, `end`, `talk` or `reconnect`. Without a call at the agent the answer is 200 with generic defaults (`risk_level: "unknown"`), so the agent always gets something. There are no POST endpoints.
+
+Tests: `npm run test:pallas` (offline). `scripts/snapshots/high-flow-pallas-off.json` is the HIGH flow recorded before the agent existed; the test checks that `PALLAS_ENABLED=false` still produces exactly that (re-record with `ONLY=P0 SNAPSHOT=write npm run test:pallas` only for an intended change of the flow).
 
 ## Design notes
 

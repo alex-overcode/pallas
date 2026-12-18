@@ -36,6 +36,11 @@ export function reasonsLine(call: CallState): string {
   return labels.length ? `Why: the caller ${labels.join("; ")}.` : "Why: the call shows signs of a scam.";
 }
 
+/** A live status line while the alert's buttons still apply, e.g. while B talks to the Pallas agent. */
+export function liveStatus(call: CallState): string | null {
+  return call.protected === "with_agent" ? `${env.protectedName} is talking to Pallas.` : null;
+}
+
 /** The alert message and its buttons (pure; the ref is created by the caller). */
 export function alertMessage(call: CallState, kind: AlertKind, link: string | null, ref: string): { text: string; keyboard: InlineKeyboard } {
   if (kind === "unpaused") {
@@ -56,6 +61,7 @@ export function alertMessage(call: CallState, kind: AlertKind, link: string | nu
     text: [
       headline("call paused"),
       reasonsLine(call),
+      ...(liveStatus(call) ? [liveStatus(call)!] : []),
       `If nobody decides, the call ends automatically in about ${env.caregiverTimeoutSeconds} seconds.`,
     ].join("\n"),
     keyboard,
@@ -88,7 +94,7 @@ export const telegramSender: AlertSender = {
         disable_web_page_preview: true,
       });
       await transitionOrRecord(call.id, "store Telegram message", () => ({
-        telegram: { chatId, messageId: sent.message_id, ref, kind, text },
+        telegram: { chatId, messageId: sent.message_id, ref, kind, text, status: kind === "paused" ? liveStatus(call) : null },
       }));
       return { status: "sent", at: Date.now() };
     } catch (err) {

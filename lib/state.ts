@@ -51,6 +51,7 @@ export type ProtectedLeg =
   | "on_hold" // operator put the caller on hold: "please stay on the line", soft music
   | "calling_caregiver" // "Talk to Mom": the caregiver's phone (C) is ringing
   | "with_caregiver" // C answered: talking to the caregiver
+  | "with_agent" // HIGH flow with PALLAS_ENABLED: talking to the Pallas voice agent
   | "ended";
 
 export type OperatorAction = "hold" | "warn" | "reconnect" | "end";
@@ -60,7 +61,7 @@ export interface Pending {
   action: OperatorAction | CaregiverAction;
   at: number;
   /** Who asked: the operator page, the risk engine (automatic hold / warning), the caregiver or the timeout. */
-  by?: "operator" | "engine" | "caregiver" | "timeout";
+  by?: "operator" | "engine" | "caregiver" | "timeout" | "pallas";
 }
 
 /** A pending action Twilio has not confirmed after this long is treated as failed. */
@@ -118,8 +119,11 @@ export interface DecisionState {
   /** The pause this decision belongs to (CallState.pauseId when it was made). */
   pauseId?: string;
   action: CaregiverAction;
-  /** operator: Reconnect or End on the operator page while the caregiver's deadline was running. */
-  by: "caregiver" | "timeout" | "operator";
+  /**
+   * operator: Reconnect or End on the operator page while the caregiver's deadline was running.
+   * pallas: the Pallas agent finished its call with B, who is then put through to the caregiver ("talk").
+   */
+  by: "caregiver" | "timeout" | "operator" | "pallas";
   at: number;
   /** sent: Twilio accepted the request; confirmed: Twilio reported the result. */
   status: "sending" | "sent" | "confirmed" | "failed";
@@ -191,7 +195,16 @@ export interface CallState {
   decisionUrl?: string;
   sms?: "sent" | "failed" | "not_configured";
   /** The caregiver's Telegram message for this call (to edit it with the outcome). */
-  telegram?: { chatId: string; messageId: number; ref: string; kind: "paused" | "unpaused"; text: string; final?: string };
+  telegram?: {
+    chatId: string;
+    messageId: number;
+    ref: string;
+    kind: "paused" | "unpaused";
+    text: string;
+    final?: string;
+    /** Live status line shown with the buttons (e.g. "Maria is talking to Pallas."), until the outcome. */
+    status?: string | null;
+  };
   /** Caregiver alert result per channel (lib/notify): safe codes only. */
   alerts?: Record<string, { status: "sent" | "failed" | "not_configured"; code?: string; at: number }>;
   deadlineAt?: number;

@@ -117,6 +117,8 @@ export default function DecisionPage() {
       text:
         d.action === "reconnect"
           ? "Call reconnected ✓"
+          : d.action === "talk" && call.protected === "with_agent"
+            ? `Caller disconnected ✓ ${name} is talking to Pallas; we will connect you with ${name} afterwards.`
           : d.action === "talk"
             ? `Call ended ✓ We are calling you to connect you with ${name}.`
             : d.by === "timeout"
@@ -126,7 +128,13 @@ export default function DecisionPage() {
                 : "Call ended ✓",
     };
   } else if (d) status = { text: "Working on it…", kind: "warn" };
-  else if (call.caller === "held") status = { text: `Call paused${pausedFor ? ` · ${pausedFor}` : ""}`, kind: "warn" };
+  else if (call.caller === "held")
+    status = {
+      text: `Call paused${pausedFor ? ` · ${pausedFor}` : ""}${call.protected === "with_agent" ? ` · ${name} is talking to Pallas` : ""}`,
+      kind: "warn",
+    };
+  else if (!call.ended && call.caller === "ended" && call.protected === "with_agent")
+    status = { text: `The caller hung up ✓ ${name} is talking to Pallas; we will connect you with ${name} afterwards.`, kind: "ok" };
   else if (call.ended || call.caller === "ended") status = { text: "The call has ended.", kind: "ok" };
   else status = { text: "Call in progress", kind: "warn" };
   // "Talk to Mom": only Twilio's report about the caregiver's own phone counts.

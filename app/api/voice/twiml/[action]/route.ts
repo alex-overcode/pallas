@@ -2,10 +2,11 @@
 // conference, the warning, waiting music, final messages. Fetching one of
 // them is also Twilio's confirmation that the redirect really happened.
 
-import { env } from "@/lib/env";
+import { env, pallasConfigProblem, pallasTargetKind } from "@/lib/env";
 import { background } from "@/lib/background";
 import { respondWithin, TWILIO_RESPONSE_MS } from "@/lib/deadline";
-import { deadlineDue, enforceDeadline } from "@/lib/decision";
+import { claimAgentHandoff, deadlineDue, enforceDeadline, finishAgentHandoff } from "@/lib/decision";
+import { syncTelegram, syncTelegramStatus } from "@/lib/notify/telegram-sync";
 import { currentDecision, decisionInForce, getCall, log, transitionOrRecord, type CallState, type ProtectedLeg } from "@/lib/state";
 import {
   readTwilioRequest,
@@ -93,6 +94,37 @@ function dialCaregiver(twiml: TwimlDoc, id: string): void {
     );
 }
 
+/** Twilio's <Dial> time limit for the agent call (seconds). */
+const PALLAS_TIME_LIMIT_S = 600;
+
+/**
+ * B talks to the Pallas agent: <Dial> PALLAS_DIAL_TARGET (E.164 -> <Number>,
+ * sip: -> <Sip>). B can leave with *; the result comes back to pallas-done.
+ * Returns false (nothing written) if the target is not usable.
+ */
+function dialAgent(twiml: TwimlDoc, id: string): boolean {
+  const target = env.pallasDialTarget;
+  const kind = pallasTargetKind(target);
+  if (!kind || pallasConfigProblem()) return false;
+  const dial = twiml.dial({
+    callerId: env.twilioNumber,
+    timeout: env.pallasAnswerTimeoutSeconds,
+    hangupOnStar: true,
+    timeLimit: PALLAS_TIME_LIMIT_S,
+    action: url("/api/voice/twiml/pallas-done", { callId: id }),
+    method: "POST",
+  });
+  if (kind === "sip") dial.sip(target);
+  else dial.number(target);
+  return true;
+}
+
+/** The recorded warning, then the waiting loop (the existing HIGH flow). */
+function warningThenWait(twiml: TwimlDoc, id: string): void {
+  speak(twiml, "warning");
+  twiml.redirect({ method: "POST" }, url("/api/voice/twiml/wait", { callId: id }));
+}
+
 /**
  * What each TwiML document says when the full answer is not ready within the
  * response deadline: built without Redis, never silence. The state writes of
@@ -115,6 +147,19 @@ function safeTwiml(action: string, id: string | null): TwimlDoc {
     case "warn":
       speak(twiml, "warning");
       twiml.redirect({ method: "POST" }, to("wait"));
+      break;
+    case "pallas":
+      // Env only, no Redis: dial the agent, or the warning if it is not configured.
+      if (!id || !dialAgent(twiml, id)) {
+        speak(twiml, "warning");
+        twiml.redirect({ method: "POST" }, to("wait"));
+      }
+      break;
+    case "pallas-done":
+      // State unknown in time: the waiting loop. It follows any decision (including
+      // the handoff the real handler still records after this answer), never the caller.
+      speak(twiml, "wait");
+      twiml.redirect({ method: "POST" }, to("wait-loop"));
       break;
     case "wait":
     case "wait-loop":
@@ -227,6 +272,77 @@ const HANDLERS: Record<string, Handler> = {
     }
     twiml.play(url(WAIT_MUSIC));
     twiml.redirect({ method: "POST" }, next(call, "hold-loop"));
+  },
+
+  // HIGH flow with PALLAS_ENABLED: B talks to the Pallas agent instead of hearing the warning.
+  async pallas(call, twiml) {
+    if (outcome(call, twiml)) return;
+    if (!dialAgent(twiml, call.id)) {
+      // Configuration changed since the redirect: the existing warning flow.
+      await protectedIs(call, "warning", "warn");
+      await log(call.id, "Pallas agent not configured: protected person hears the warning");
+      warningThenWait(twiml, call.id);
+      return;
+    }
+    await protectedIs(call, "with_agent", "warn");
+    await log(call.id, "Pallas agent dialled");
+    background(() => syncTelegramStatus(call.id));
+  },
+
+  /**
+   * The agent's <Dial> is over. A decision made meanwhile (caregiver, operator,
+   * or the timeout's "talk", which left B with the agent) wins, as in every
+   * waiting loop. Answered and over: B is put through to the caregiver ("talk",
+   * actor pallas), also when the caller hung up meanwhile. Unanswered: the
+   * recorded warning, then wait (or "caller left" if the caller is gone).
+   * Idempotent; never reconnects B to the caller.
+   */
+  async "pallas-done"(call, twiml, params) {
+    // Twilio's DialCallStatus; only [a-z-] reaches the log.
+    const status = (params.DialCallStatus || "failed").replace(/[^a-z-]/gi, "").slice(0, 20) || "unknown";
+    const answered = status === "completed" || status === "answered";
+    const decided = decisionInForce(currentDecision(call));
+    // The caller hung up while B talked to the agent: B goes to the caregiver, not "caller left".
+    const callerGoneWithAgent = answered && !decided && !call.ended && call.caller === "ended" && call.protected === "with_agent";
+    if (!callerGoneWithAgent && outcome(call, twiml)) {
+      await log(call.id, `Pallas agent finished (${status}) -> following the decision / call state`);
+      return;
+    }
+    if (call.protected === "ended") {
+      twiml.hangup();
+      return;
+    }
+    // Twilio: completed / answered = the agent took the call; busy, no-answer, failed, canceled = it did not.
+    if (!answered) {
+      await log(call.id, `Pallas agent unavailable: ${status}`);
+      await protectedIs(call, "warning");
+      await log(call.id, "Protected person hears the warning");
+      warningThenWait(twiml, call.id);
+      background(() => syncTelegramStatus(call.id));
+      return;
+    }
+    const seconds = Number(params.DialCallDuration);
+    const handoff = await claimAgentHandoff(call.id);
+    if (handoff.ok) {
+      await log(call.id, `Pallas agent finished${Number.isFinite(seconds) ? ` after ${seconds} s` : ""} -> connecting caregiver`);
+      twiml.redirect({ method: "POST" }, next(call, "caregiver"));
+      background(async () => {
+        await finishAgentHandoff(handoff.call, handoff.decision);
+        await syncTelegram(call.id);
+      });
+      return;
+    }
+    // Refused: someone decided in between, or the call changed. Follow the fresh state.
+    const fresh = (await getCall(call.id)) ?? call;
+    if (outcome(fresh, twiml)) {
+      await log(call.id, "Pallas agent finished -> following the decision / call state");
+      return;
+    }
+    await log(call.id, `Pallas agent finished -> waiting (${handoff.error})`);
+    await protectedIs(fresh, "waiting");
+    speak(twiml, "wait");
+    twiml.redirect({ method: "POST" }, next(call, "wait-loop"));
+    background(() => syncTelegramStatus(call.id));
   },
 
   ended(_call, twiml) {

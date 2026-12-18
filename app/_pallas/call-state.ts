@@ -8,7 +8,7 @@ export const callerLabel = {
 export const protectedLabel = {
   dialing: "Dialing", ringing: "Ringing", connected: "Connected", warning: "Hearing private warning",
   waiting: "Waiting with music", on_hold: "On hold with music", calling_caregiver: "Calling caregiver",
-  with_caregiver: "Speaking with caregiver", ended: "Disconnected",
+  with_caregiver: "Speaking with caregiver", with_agent: "Talking to Pallas", ended: "Disconnected",
 };
 export const pendingLabel = {
   hold: "Requesting hold", warn: "Requesting warning", reconnect: "Requesting reconnection",
@@ -27,7 +27,7 @@ export const riskTone = { LOW: "safe", MEDIUM: "caution", HIGH: "threat" } as co
 export function actionsFor(c: OperatorView): OperatorAction[] {
   if (c.ended) return [];
   const actions: OperatorAction[] = ["end"];
-  const outside = c.protected === "warning" || c.protected === "waiting";
+  const outside = c.protected === "warning" || c.protected === "waiting" || c.protected === "with_agent";
   if (c.caller === "connected") actions.push("hold");
   if (c.caller === "held" && !outside && c.protected !== "ended" && c.protectedSid) actions.push("warn");
   if (c.caller !== "ended" && (c.caller === "held" || outside)) actions.push("reconnect");
@@ -42,12 +42,20 @@ export function describeCall(c: OperatorView): Message {
     voice: c.endReason || "You can review the transcript and call history below." };
   if (c.protected === "with_caregiver") return { tone: "safe", status: "Private call",
     title: `${name} is speaking with ${c.caregiverName}.`, voice: "The original caller is disconnected." };
+  if (c.protected === "with_agent" && c.caller === "ended") return { tone: "safe", status: "Talking to Pallas",
+    title: `${name} is talking to Pallas.`,
+    voice: `The caller is disconnected. I’ll connect ${name} with ${c.caregiverName} when they finish.` };
   if (c.caller === "ended") return { tone: "idle", status: "Caller disconnected",
     title: "The caller has left.", voice: "You can review the call history below." };
   if (c.caller === "held") {
     const sent = c.sms === "sent" || Object.values(c.alerts ?? {}).some(a => a.status === "sent");
+    const alerted = sent && !c.decided && c.deadlinePause === c.pauseId;
+    if (c.protected === "with_agent") return { tone: "safe", status: "Talking to Pallas",
+      title: `${name} is talking to Pallas.`,
+      voice: alerted ? `The caller is on hold. I sent an alert to ${c.caregiverName} to help decide what happens next.`
+        : "The caller is on hold and can’t hear them." };
     return { tone: "safe", status: "Caller on hold", title: "I’ve put the caller on hold.",
-      voice: sent && !c.decided && c.deadlinePause === c.pauseId ? `I sent an alert to ${c.caregiverName} to help decide what happens next.`
+      voice: alerted ? `I sent an alert to ${c.caregiverName} to help decide what happens next.`
         : c.protected === "warning" ? `${name} is hearing a private warning.`
         : "The caller can’t speak to the person I’m protecting." };
   }
