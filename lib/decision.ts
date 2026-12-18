@@ -45,6 +45,7 @@ export async function onHighRisk(call: CallState): Promise<void> {
   // highAt is the one-shot mark: set atomically, only while the caller is talking.
   // If Twilio's conference-start arrived before participant-join, caller may still
   // be "waiting" even though both phones are in the room — treat that as connected.
+  // conferenceSid alone is not enough: it is set when A joins, while B may still ring.
   let refuse: string | null = null;
   const claimed = await transition(call.id, (c) => {
     if (c.highAt) {
@@ -59,22 +60,31 @@ export async function onHighRisk(call: CallState): Promise<void> {
       refuse = "already held";
       return null;
     }
-    const conferenceUp = !!c.conferenceSid || c.protected === "connected";
+    const conferenceUp = !!c.conferenceStartedAt || c.protected === "connected";
     if (c.caller === "waiting" && conferenceUp) {
-      return { highAt: Date.now(), caller: "connected" };
+      return { highAt: Date.now(), caller: "connected", lastHighRefuse: null };
+    }
+    if (c.caller === "waiting") {
+      refuse = "caller waiting (B not answered)";
+      return null;
     }
     if (c.caller !== "connected") {
       refuse = `caller ${c.caller}`;
       return null;
     }
-    return { highAt: Date.now() };
+    return { highAt: Date.now(), lastHighRefuse: null };
   });
   if (!claimed) {
     await log(call.id, "HIGH risk: not holding (call not found)");
     return;
   }
   if (!claimed.changed) {
-    await log(call.id, `HIGH risk: not holding (${refuse ?? "unknown"})`);
+    // "already high" is expected every analysis after the first HIGH — stay quiet.
+    // Other refusals: log only when the reason changes (avoid ~2 s spam).
+    if (refuse && refuse !== "already high") {
+      const noted = await transition(call.id, (c) => (c.lastHighRefuse === refuse ? null : { lastHighRefuse: refuse }));
+      if (noted?.changed) await log(call.id, `HIGH risk: not holding (${refuse})`);
+    }
     return;
   }
   call = claimed.after;

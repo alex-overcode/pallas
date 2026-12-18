@@ -136,9 +136,14 @@ export interface CallState {
    */
   confSeen?: number[];
   /**
-   * Highest conference SequenceNumber applied. Used only to order hold / unhold /
-   * leave (a late older hold must not re-hold after a newer unhold). Joins and
-   * conference-start may have a lower SequenceNumber and still apply.
+   * Per-participant watermark for participant-hold / participant-unhold only
+   * (keyed by ParticipantLabel or CallSid). A late older hold must not re-hold
+   * after a newer unhold. Joins, conference-start, and leave are not ordered here.
+   */
+  holdUnholdSeq?: Record<string, number>;
+  /**
+   * @deprecated Kept for older test writes; conference ordering no longer uses a
+   * global SequenceNumber high-water mark.
    */
   confSeq?: number;
   protectedSeq?: number;
@@ -146,6 +151,11 @@ export interface CallState {
   from: string;
   conferenceName: string;
   conferenceSid?: string;
+  /**
+   * Set when the conference has really started (conference-start, or B's join as
+   * a reconcile). Not the same as conferenceSid, which appears as soon as A joins.
+   */
+  conferenceStartedAt?: number;
   callerSid: string;
   protectedSid?: string;
   caller: CallerLeg;
@@ -158,6 +168,8 @@ export interface CallState {
   heldAt?: number;
   /** When B first joined the conference (voicemail results are only trusted shortly after). */
   protectedJoinedAt?: number;
+  /** Last non-"already high" onHighRisk refusal reason logged (dedupes log noise). */
+  lastHighRefuse?: string;
   /** New for every confirmed hold: decisions and outcomes apply to one pause only. */
   pauseId?: string;
   /** The pause the caregiver's deadline belongs to (the first hold after HIGH). */
