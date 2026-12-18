@@ -11,14 +11,14 @@ import { autoEndCountdown } from "@/lib/countdown";
 import { acceptResponse, newGate, takeTicket } from "@/lib/poll";
 import type { CaregiverView } from "@/lib/view";
 import { hasEarlierDecision } from "@/app/_pallas/pause";
+import { Brand, Icon } from "@/app/_pallas/brand";
+import { clock } from "@/app/_pallas/call-state";
+import { Medallion } from "@/app/_pallas/medallion";
+import { PoliceSimulation } from "@/app/_pallas/police-simulation";
+import { maskPhones } from "@/lib/redact";
 import s from "./caregiver.module.css";
 
 type Action = "end" | "talk" | "reconnect";
-
-function clock(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 export default function DecisionPage() {
   const { token } = useParams<{ token: string }>();
@@ -88,19 +88,13 @@ export default function DecisionPage() {
     }
   }
 
-  if (notFound) {
+  if (notFound || !call) {
     return (
-      <main className={`page narrow ${s.caregiver}`}>
+      <main className={s.caregiver}>
+        <Brand />
+        <Medallion tone={notFound ? "idle" : "info"} still={notFound} />
         <h1>Caregiver decision</h1>
-        <div className="card">This link is invalid or has expired.</div>
-      </main>
-    );
-  }
-  if (!call) {
-    return (
-      <main className={`page narrow ${s.caregiver}`}>
-        <h1>Caregiver decision</h1>
-        <p className="muted">Loading…</p>
+        <p role="status">{notFound ? "This link is invalid or has expired." : "Loading…"}</p>
       </main>
     );
   }
@@ -149,65 +143,49 @@ export default function DecisionPage() {
   const canDecide = !call.decided && !call.ended && call.caller !== "ended";
   const busy = !!sending || !call.ready;
 
+  const finished = call.ended || call.caller === "ended";
+  const tone = status.kind === "ok" ? "safe" : status.kind === "error" ? "caution" : canDecide ? "threat" : "info";
+  const title = finished ? "The caller has disconnected." : d?.status === "confirmed" && d.action === "reconnect"
+    ? `I’ve reconnected ${name}’s call.` : `I’ve flagged a suspicious call to ${name}.`;
+
   return (
-    <main className={`page narrow ${s.caregiver}`}>
-      <h1>Suspicious call to {name}</h1>
-      <div className={`banner ${status.kind}`}>{status.text}</div>
+    <main className={s.caregiver}>
+      <Brand />
+      <Medallion tone={tone} still={finished} />
+      <h1 aria-live="polite">{title}</h1>
+      <p className="chip" data-tone={tone}>{status.text}</p>
+      <section className={`card ${s.details}`}>
+        <h2 className="eyebrow">What I heard</h2>
+        <p><strong>{call.claimedIdentity ? `Claims to be ${call.claimedIdentity}` : "Unknown caller"}</strong>
+          {call.from && <> · {maskPhones(call.from)}</>}</p>
+        {!!call.reasons.length && <ul>
+          {call.reasons.slice(0, 3).map((reason, i) => <li key={reason + i}>{reason}</li>)}
+        </ul>}
+        {call.lastPhrase && <blockquote>“{call.lastPhrase}”</blockquote>}
+        {autoEndIn && <p className={s.timer}><Icon name="clock" />
+          {left === 0 ? "Awaiting confirmation" : `Call ends automatically in ${autoEndIn}`}</p>}
+      </section>
 
-      <div className="card">
-        <div className="muted small">Caller</div>
-        <strong>{call.claimedIdentity || "Unknown"}</strong>
-        {call.from && <div className="muted small">{call.from}</div>}
-        {call.reasons.length > 0 && (
-          <>
-            <div className="muted small" style={{ marginTop: 10 }}>
-              Why it looks suspicious
-            </div>
-            <ul className="reasons">
-              {call.reasons.map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-            </ul>
-          </>
-        )}
-        {call.lastPhrase && <p className="muted small">Last words: “{call.lastPhrase}”</p>}
-        {autoEndIn && (
-          <p className="small">
-            If you do nothing, the call ends automatically in <span className="timer">{autoEndIn}</span>.
-          </p>
-        )}
-      </div>
-
-      {error && <div className="banner error">{error}</div>}
+      {error && <p role="alert">{maskPhones(error)}</p>}
       {(failed || error || status.kind === "error") && call.protectedPhone && (
-        <div className="big-buttons" style={{ marginBottom: 12 }}>
-          <a className="button" href={`tel:${call.protectedPhone}`}>
-            Call {name}
-          </a>
-        </div>
+        <a className="pill primary" href={`tel:${call.protectedPhone}`}><Icon name="phone" /> Call {name}</a>
       )}
-
       {canDecide && (
-        <div className="big-buttons">
-          {!call.ready && <p className="muted small">Pausing the call… the buttons work in a moment.</p>}
-          <button className="primary" disabled={busy} onClick={() => send("end")}>
-            {sending === "end" ? "…" : "End the call"}
+        <>
+          {!call.ready && <p>Waiting for the hold to be confirmed…</p>}
+          <button className="pill danger" disabled={busy} onClick={() => send("end")}>
+            <Icon name="end" />{sending === "end" ? "Ending…" : "End the call"}
           </button>
-          <button className="secondary" disabled={busy} onClick={() => send("talk")}>
-            {sending === "talk" ? "…" : `Talk to ${name}`}
+          <button className="pill" disabled={busy} onClick={() => send("talk")}>
+            <Icon name="phone" />{sending === "talk" ? "Connecting…" : `Let me talk to ${name}`}
           </button>
-          {confirmReconnect ? (
-            <button disabled={busy} onClick={() => send("reconnect")}>
-              {sending === "reconnect" ? "…" : "Yes, reconnect the caller"}
-            </button>
-          ) : (
-            <button disabled={busy} onClick={() => setConfirmReconnect(true)}>
-              Reconnect
-            </button>
-          )}
-          {confirmReconnect && <p className="muted small">Are you sure? The caller will talk to {name} again.</p>}
-        </div>
+          <button className="pill ghost" disabled={busy} onClick={() => confirmReconnect ? send("reconnect") : setConfirmReconnect(true)}>
+            <Icon name="reconnect" />{sending === "reconnect" ? "Reconnecting…" : confirmReconnect ? "Yes, reconnect the caller" : "Reconnect"}
+          </button>
+          {confirmReconnect && <p>The caller will be able to speak to {name} again.</p>}
+        </>
       )}
+      <PoliceSimulation />
     </main>
   );
 }

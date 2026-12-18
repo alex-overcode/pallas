@@ -1,17 +1,8 @@
-import Image from "next/image";
 import Link from "next/link";
-import localFont from "next/font/local";
 import { Brand, Icon } from "./_pallas/brand";
 import { HomeMotion } from "./_pallas/home-motion";
+import { Medallion } from "./_pallas/medallion";
 import s from "./home.module.css";
-
-const serif = localFont({
-  src: "./_pallas/fonts/source-serif-italic.woff2",
-  style: "italic",
-  weight: "200 900",
-  variable: "--editorial",
-  display: "swap",
-});
 
 const steps = [
   ["wave", "Understand the request", "Pallas checks what the caller says for signs of pressure, requests for money or attempts to get a private code."],
@@ -19,72 +10,54 @@ const steps = [
   ["people", "Bring in someone you trust", "Your trusted contact gets an alert. They can end the call, talk privately with you or reconnect the caller."],
 ] as const;
 
-// Keep the lighting in the artwork's own coordinates so it follows every crop.
-function Halo() {
+
+// Decorative engraved lines. The two sides share one path group.
+function Crest() {
   return (
-    <svg aria-hidden="true" className={s.halo} viewBox="0 0 1939 811">
-      <defs>
-        <radialGradient id="halo-light">
-          <stop stopColor="#fff8d6" />
-          <stop offset=".09" stopColor="#ffd68a" stopOpacity=".84" />
-          <stop offset=".35" stopColor="#f9aa45" stopOpacity=".24" />
-          <stop offset="1" stopColor="#f7a940" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="halo-tail" x1="0" y1="0" x2="0" y2="1">
-          <stop stopColor="#f6b669" stopOpacity="0" />
-          <stop offset=".7" stopColor="#ffd18a" stopOpacity=".58" />
-          <stop offset="1" stopColor="#fff8df" />
-        </linearGradient>
-        <g id="halo-spark">
-          <path d="M398.8 -185.95 A440 440 0 0 1 440 0" fill="none" stroke="url(#halo-tail)" strokeWidth="2.6" />
-          <circle cx="440" r="44" fill="url(#halo-light)" />
-          <path d="M440 -17Q441 -1 452 0Q441 1 440 17Q439 1 428 0Q439 -1 440 -17" fill="#fffae7" />
-        </g>
-      </defs>
-      {/* The oval in the portrait has radii of 440 and 394 pixels. */}
-      <g transform="translate(1386 342) scale(1 .89545)">
-        <g className={s.orbit}>
-          {Array.from({ length: 7 }, (_, i) => (
-            <use key={i} href="#halo-spark" transform={`rotate(${i * 360 / 7})`} />
-          ))}
-        </g>
-      </g>
-    </svg>
+    <div className={s.portrait} aria-hidden="true">
+      <div className={s.art}>
+        <svg className={s.ribbons} viewBox="0 0 1440 300" fill="none">
+          <defs>
+            <g id="engraving">
+              {Array.from({ length: 18 }, (_, i) =>
+                <path key={i} d={`M-12 ${105 + 6*i} C170 ${-88 + 19*i} 300 ${385 - 16*i} 456 ${148 - 2*i} S648 ${162 + 9*i} 720 150`} />
+              )}
+            </g>
+          </defs>
+          <use href="#engraving" />
+          <use href="#engraving" transform="translate(1440) scale(-1 1)" />
+        </svg>
+        <div className={s.orbit}><i /><i /></div>
+        <Medallion />
+      </div>
+    </div>
   );
 }
 
 export default function Home() {
   const preview = process.env.VERCEL_ENV === "preview";
-
   return (
-    <div className={`${s.home} ${serif.variable}`} id="top">
+    <div className={s.home} id="top">
       <header className={s.header}>
         <Brand />
         <nav aria-label="Main">
+          <a href="#top">Overview</a>
           <a href="#how-it-works">How it works</a>
-          <a className={s.dashboard} href={preview ? "/demo" : "/operator"}>
-            {preview ? "Dashboard demo" : "Operator dashboard"} <Icon name="diagonal" size={16} />
-          </a>
         </nav>
+        <a className="pill" href={preview ? "/demo" : "/operator"}>
+          {preview ? "Dashboard demo" : "Operator dashboard"} <Icon name="diagonal" size={16} />
+        </a>
       </header>
       <HomeMotion>
         <section className={s.hero} aria-labelledby="headline">
-          <div className={s.portrait}>
-            <div className={s.art}>
-              <Image src="/pallas/pallas-athena.png" alt="Athena in a bronze-trimmed helmet"
-                fill sizes="(max-width: 700px) 209vw, (max-width: 950px) 1450px, (max-width: 1250px) 1620px, 130vw"
-                preload fetchPriority="high" />
-              <Halo />
-              <div aria-hidden="true" className={s.dust} />
-            </div>
-          </div>
+          <Crest />
           <div className={s.copy}>
-            <div className={s.eyebrow}><Icon name="wave" size={23} /> AI call protection</div>
+            <div className="eyebrow">AI call protection</div>
             <h1 id="headline"><span>Wisdom on</span> <em>every call.</em></h1>
-            <p>Pallas spots signs of a phone scam, pauses the call and gives someone you trust time to help.</p>
+            <p>Pallas listens for signs of a phone scam, pauses suspicious calls and gives someone you trust time to help.</p>
             <div className={s.links}>
-              <Link href="/demo" className={s.primary}><Icon name="play" size={16} /> Try a sample call</Link>
-              <a href="#how-it-works" className={s.secondary}>How it works <Icon name="down" size={16} /></a>
+              <Link href="/demo" className="pill primary"><Icon name="play" size={16} /> Try a sample call</Link>
+              <a href="#how-it-works" className="pill">How it works <Icon name="down" size={16} /></a>
             </div>
           </div>
         </section>
@@ -98,23 +71,23 @@ export default function Home() {
               })}
             </svg>
           </div>
-          <div className={s.eyebrow}>How it works</div>
+          <div className="eyebrow">How it works</div>
           <h2 id="context-heading" data-reveal><span>The same words.</span> <em>Different intent.</em></h2>
           <div className={s.examples}>
             <div data-reveal>
-              <figure>
+              <figure className="card">
                 <figcaption><Icon name="alert" /> A suspicious request</figcaption>
                 <blockquote>“<span>Read me</span> the code we just sent.”</blockquote>
               </figure>
             </div>
             <div data-reveal>
-              <figure>
+              <figure className="card">
                 <figcaption><Icon name="shield" /> Safety advice</figcaption>
                 <blockquote>“<span>Never share</span> the code we just sent.”</blockquote>
               </figure>
             </div>
           </div>
-          <ol className={s.steps} data-reveal>
+          <ol className={`card ${s.steps}`} data-reveal>
             {steps.map(([icon, title, description]) => (
               <li key={icon} data-reveal>
                 <span><Icon name={icon} size={22} /></span>
@@ -123,7 +96,7 @@ export default function Home() {
               </li>
             ))}
           </ol>
-          <Link href="/demo" className={s.primary}><Icon name="play" size={16} /> Try a sample call</Link>
+          <Link href="/demo" className="pill primary"><Icon name="play" size={16} /> Try a sample call</Link>
         </section>
       </HomeMotion>
       <footer className={s.footer}><Brand /><a href="#top">Back to top <Icon name="up" size={16} /></a></footer>
