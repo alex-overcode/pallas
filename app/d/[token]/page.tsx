@@ -126,7 +126,11 @@ export default function DecisionPage() {
                 : "Call ended ✓",
     };
   } else if (d) status = { text: "Working on it…", kind: "warn" };
-  else if (call.caller === "held") status = { text: `Call paused${pausedFor ? ` · ${pausedFor}` : ""}`, kind: "warn" };
+  else if (call.caller === "held")
+    status = {
+      text: `Call paused${pausedFor ? ` · ${pausedFor}` : ""}${call.protected === "with_agent" ? ` · ${name} is talking to Pallas` : ""}`,
+      kind: "warn",
+    };
   else if (call.ended || call.caller === "ended") status = { text: "The call has ended.", kind: "ok" };
   else status = { text: "Call in progress", kind: "warn" };
   // "Talk to Mom": only Twilio's report about the caregiver's own phone counts.

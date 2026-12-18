@@ -84,7 +84,7 @@ function holdUnholdKey(leg: "caller" | "protected" | null, p: Params): string | 
 }
 
 /** B is outside the conference hearing one of our messages (not a fresh join). */
-const PROTECTED_OUTSIDE_CONF = new Set(["warning", "waiting", "on_hold", "calling_caregiver", "with_caregiver"]);
+const PROTECTED_OUTSIDE_CONF = new Set(["warning", "waiting", "with_agent", "on_hold", "calling_caregiver", "with_caregiver"]);
 
 async function onConferenceEvent(id: string, p: Params) {
   const event = p.StatusCallbackEvent;

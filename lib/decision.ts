@@ -1,6 +1,6 @@
 // Stage 5 (HIGH action) and stage 6 (caregiver decision and timeout).
 
-import { env } from "./env";
+import { env, pallasConfigProblem } from "./env";
 import {
   claimDecision,
   deadlineOpen,
@@ -18,7 +18,7 @@ import { background } from "./background";
 import { scheduleDeadlineCheck } from "./scheduler";
 import { createDecisionLink } from "./sms";
 import { alertCaregiver } from "./notify/channels";
-import { errorText } from "./twilio";
+import { errorText, hangUpConfirmed } from "./twilio";
 import {
   getCall,
   heldPatch,
@@ -158,7 +158,7 @@ export async function afterCallerHeld(before: CallState, after: CallState, sourc
   if (after.protected === "connected") {
     if (before.warnAfterHold || highPause) {
       try {
-        await warnProtected(after, "engine");
+        await warnProtected(after, "engine", await warningTarget(after));
       } catch (err) {
         await updateCall(after.id, { lastError: `warn: ${errorText(err)}` });
         await log(after.id, "Warning failed", err);
@@ -170,6 +170,20 @@ export async function afterCallerHeld(before: CallState, after: CallState, sourc
   if (highPause && !after.token) {
     await startCaregiverAlert(after);
   }
+}
+
+/**
+ * Where B goes after a HIGH hold: the Pallas agent when PALLAS_ENABLED and it
+ * is fully configured, else the recorded warning. A misconfiguration is logged
+ * (no values) and never blocks the warning.
+ */
+async function warningTarget(call: CallState): Promise<"warn" | "pallas"> {
+  if (!env.pallasEnabled || !call.highAt) return "warn";
+  const problem = pallasConfigProblem();
+  if (!problem) return "pallas";
+  console.error(`[pallas] ${problem}: using the recorded warning`);
+  await log(call.id, `Pallas agent not configured (${problem}): recorded warning instead`);
+  return "warn";
 }
 
 /** Decision link, deadline (durable via QStash) and the "call paused" SMS. */
@@ -287,6 +301,47 @@ export async function decide(
   // Twilio did it; if only the bookkeeping fails, its own callback still confirms the decision.
   await settleDecision(callId, decision, "sent").catch((x) => recordFailure(callId, "record decision as sent", x));
   return { ok: true, call: (await getCall(callId)) ?? call };
+}
+
+/**
+ * The Pallas agent's call with B ended normally (agent hung up, or B pressed *):
+ * B is put through to the caregiver, exactly like the caregiver's "Talk to"
+ * button, with actor "pallas". Only if nobody decided yet: the first decision
+ * wins (claimDecision), so a double callback or a decision made meanwhile is
+ * never overridden. B's own TwiML (pallas-done) moves B; the caller is ended
+ * here, after the response. Never reconnects B to the caller.
+ */
+export async function claimAgentHandoff(
+  callId: string,
+): Promise<{ ok: true; decision: DecisionState; call: CallState } | { ok: false; status: number; error: string }> {
+  let claimed: Awaited<ReturnType<typeof claimDecision>>;
+  try {
+    claimed = await claimDecision(callId, "talk", "pallas", (c) => {
+      if (c.ended || c.caller === "ended") return { status: 409, error: "The call has already ended" };
+      if (c.protected !== "with_agent" || !readyForDecision(c)) return { status: 409, error: "B is not with the agent" };
+      return null;
+    });
+  } catch (err) {
+    await recordFailure(callId, "Decision talk (pallas)", err);
+    return { ok: false, status: 503, error: "Could not record the decision" };
+  }
+  if (!("decision" in claimed)) return { ok: false, status: claimed.status, error: claimed.error };
+  await log(callId, "Decision: talk (pallas)");
+  return { ok: true, decision: claimed.decision, call: claimed.call };
+}
+
+/** After the handoff's TwiML went out: end the caller (confirmed by Twilio) and settle the decision. */
+export async function finishAgentHandoff(call: CallState, decision: DecisionState): Promise<void> {
+  try {
+    await hangUpConfirmed(call.callerSid);
+    await log(call.id, "Caller disconnected, protected person -> caregiver");
+  } catch (err) {
+    // B is already on the way to the caregiver; the decision stays retryable for the timeout / caregiver.
+    await settleDecision(call.id, decision, "failed", errorText(err)).catch((x) => recordFailure(call.id, "record failed decision", x));
+    await recordFailure(call.id, "Decision talk (pallas)", err);
+    return;
+  }
+  await settleDecision(call.id, decision, "sent").catch((x) => recordFailure(call.id, "record decision as sent", x));
 }
 
 /**

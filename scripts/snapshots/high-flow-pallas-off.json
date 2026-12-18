@@ -1,0 +1,160 @@
+{
+ "end": {
+  "requests": [
+   "calls.create to=+43660000001 url=https://pallas.example/api/voice/twiml/join?callId=CA00000000000000000000000000009001 amd=Enable async=true amdCallback=https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009001&leg=amd",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009001).update {\"hold\":true,\"holdUrl\":\"https://pallas.example/api/voice/twiml/hold-music?callId=CA00000000000000000000000000009001\",\"holdMethod\":\"POST\"}",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009001).fetch",
+   "calls(CA000000000000000000000000000b0001).update {\"url\":\"https://pallas.example/api/voice/twiml/warn?callId=CA00000000000000000000000000009001\",\"method\":\"POST\"}",
+   "messages.create to=+43660000002 body=Pallas: suspicious call to Maria. The caller asks to move or hand over money and asks for codes or passwords. The call is paused. Decide: https://pallas.example/d/<token>",
+   "calls(CA000000000000000000000000000b0001).update {\"url\":\"https://pallas.example/api/voice/twiml/ended?callId=CA00000000000000000000000000009001\",\"method\":\"POST\"}",
+   "calls(CA00000000000000000000000000009001).update {\"status\":\"completed\"}"
+  ],
+  "twiml": [
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">This call may be unsafe. We have paused the caller. Do not share codes or move money. Anna has been notified.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait?callId=CA00000000000000000000000000009001</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have notified Anna. Please wait.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009001</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>https://pallas.example/audio/wait-music.mp3</Play><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009001</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have ended the call. Anna will call you back.</Say><Hangup/></Response>"
+  ],
+  "states": [
+   "held/waiting/-",
+   "ok",
+   "held/waiting/end:caregiver:sent",
+   "held/waiting/end:caregiver:sent"
+  ],
+  "log": [
+   "Incoming call from +43699000000",
+   "Dialing Maria",
+   "Conference started: both phones connected",
+   "Protected person joined the conference",
+   "Risk HIGH (rules_only, Claude unavailable): asks to move or hand over money; asks for codes or passwords",
+   "HIGH risk: holding the caller",
+   "Hold requested (warning follows)",
+   "Caller is on hold (confirmed by Twilio)",
+   "Warning requested for the protected person",
+   "SMS sent to caregiver (SMfake)",
+   "Caregiver alert (paused): sms sent",
+   "Protected person hears the warning",
+   "Decision: end (caregiver)",
+   "Caller disconnected, protected person -> ended"
+  ]
+ },
+ "talk": {
+  "requests": [
+   "calls.create to=+43660000001 url=https://pallas.example/api/voice/twiml/join?callId=CA00000000000000000000000000009002 amd=Enable async=true amdCallback=https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009002&leg=amd",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009002).update {\"hold\":true,\"holdUrl\":\"https://pallas.example/api/voice/twiml/hold-music?callId=CA00000000000000000000000000009002\",\"holdMethod\":\"POST\"}",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009002).fetch",
+   "calls(CA000000000000000000000000000b0002).update {\"url\":\"https://pallas.example/api/voice/twiml/warn?callId=CA00000000000000000000000000009002\",\"method\":\"POST\"}",
+   "messages.create to=+43660000002 body=Pallas: suspicious call to Maria. The caller asks to move or hand over money and asks for codes or passwords. The call is paused. Decide: https://pallas.example/d/<token>",
+   "calls(CA000000000000000000000000000b0002).update {\"url\":\"https://pallas.example/api/voice/twiml/caregiver?callId=CA00000000000000000000000000009002\",\"method\":\"POST\"}",
+   "calls(CA00000000000000000000000000009002).update {\"status\":\"completed\"}"
+  ],
+  "twiml": [
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">This call may be unsafe. We have paused the caller. Do not share codes or move money. Anna has been notified.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait?callId=CA00000000000000000000000000009002</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have notified Anna. Please wait.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009002</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>https://pallas.example/audio/wait-music.mp3</Play><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009002</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">Connecting you to Anna.</Say><Dial callerId=\"+15555550100\" timeout=\"30\" action=\"https://pallas.example/api/voice/twiml/caregiver-done?callId=CA00000000000000000000000000009002\" method=\"POST\"><Number statusCallback=\"https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009002&amp;leg=caregiver\" statusCallbackMethod=\"POST\" statusCallbackEvent=\"ringing answered completed\">+43660000002</Number></Dial></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>"
+  ],
+  "states": [
+   "held/waiting/-",
+   "ok",
+   "held/waiting/talk:caregiver:sent",
+   "held/calling_caregiver/talk:caregiver:sent"
+  ],
+  "log": [
+   "Incoming call from +43699000000",
+   "Dialing Maria",
+   "Conference started: both phones connected",
+   "Protected person joined the conference",
+   "Risk HIGH (rules_only, Claude unavailable): asks to move or hand over money; asks for codes or passwords",
+   "HIGH risk: holding the caller",
+   "Hold requested (warning follows)",
+   "Caller is on hold (confirmed by Twilio)",
+   "Warning requested for the protected person",
+   "SMS sent to caregiver (SMfake)",
+   "Caregiver alert (paused): sms sent",
+   "Protected person hears the warning",
+   "Decision: talk (caregiver)",
+   "Caller disconnected, protected person -> caregiver",
+   "Calling the caregiver for the protected person",
+   "Call with the caregiver finished"
+  ]
+ },
+ "reconnect": {
+  "requests": [
+   "calls.create to=+43660000001 url=https://pallas.example/api/voice/twiml/join?callId=CA00000000000000000000000000009003 amd=Enable async=true amdCallback=https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009003&leg=amd",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009003).update {\"hold\":true,\"holdUrl\":\"https://pallas.example/api/voice/twiml/hold-music?callId=CA00000000000000000000000000009003\",\"holdMethod\":\"POST\"}",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009003).fetch",
+   "calls(CA000000000000000000000000000b0003).update {\"url\":\"https://pallas.example/api/voice/twiml/warn?callId=CA00000000000000000000000000009003\",\"method\":\"POST\"}",
+   "messages.create to=+43660000002 body=Pallas: suspicious call to Maria. The caller asks to move or hand over money and asks for codes or passwords. The call is paused. Decide: https://pallas.example/d/<token>",
+   "calls(CA000000000000000000000000000b0003).update {\"url\":\"https://pallas.example/api/voice/twiml/join?callId=CA00000000000000000000000000009003\",\"method\":\"POST\"}",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009003).update {\"hold\":false}"
+  ],
+  "twiml": [
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">This call may be unsafe. We have paused the caller. Do not share codes or move money. Anna has been notified.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait?callId=CA00000000000000000000000000009003</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have notified Anna. Please wait.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009003</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>https://pallas.example/audio/wait-music.mp3</Play><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009003</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Dial timeLimit=\"900\"><Conference participantLabel=\"protected\" startConferenceOnEnter=\"true\" endConferenceOnExit=\"false\" beep=\"false\" statusCallback=\"https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009003\" statusCallbackMethod=\"POST\" statusCallbackEvent=\"start end join leave hold\">call-CA00000000000000000000000000009003</Conference></Dial></Response>"
+  ],
+  "states": [
+   "held/waiting/-",
+   "ok",
+   "held/waiting/reconnect:caregiver:sent",
+   "held/waiting/reconnect:caregiver:sent"
+  ],
+  "log": [
+   "Incoming call from +43699000000",
+   "Dialing Maria",
+   "Conference started: both phones connected",
+   "Protected person joined the conference",
+   "Risk HIGH (rules_only, Claude unavailable): asks to move or hand over money; asks for codes or passwords",
+   "HIGH risk: holding the caller",
+   "Hold requested (warning follows)",
+   "Caller is on hold (confirmed by Twilio)",
+   "Warning requested for the protected person",
+   "SMS sent to caregiver (SMfake)",
+   "Caregiver alert (paused): sms sent",
+   "Protected person hears the warning",
+   "Decision: reconnect (caregiver)",
+   "Reconnect requested"
+  ]
+ },
+ "timeout": {
+  "requests": [
+   "calls.create to=+43660000001 url=https://pallas.example/api/voice/twiml/join?callId=CA00000000000000000000000000009004 amd=Enable async=true amdCallback=https://pallas.example/api/voice/status?callId=CA00000000000000000000000000009004&leg=amd",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009004).update {\"hold\":true,\"holdUrl\":\"https://pallas.example/api/voice/twiml/hold-music?callId=CA00000000000000000000000000009004\",\"holdMethod\":\"POST\"}",
+   "conferences(CF00000000000000000000000000000001).participants(CA00000000000000000000000000009004).fetch",
+   "calls(CA000000000000000000000000000b0004).update {\"url\":\"https://pallas.example/api/voice/twiml/warn?callId=CA00000000000000000000000000009004\",\"method\":\"POST\"}",
+   "messages.create to=+43660000002 body=Pallas: suspicious call to Maria. The caller asks to move or hand over money and asks for codes or passwords. The call is paused. Decide: https://pallas.example/d/<token>",
+   "calls(CA000000000000000000000000000b0004).update {\"url\":\"https://pallas.example/api/voice/twiml/ended-timeout?callId=CA00000000000000000000000000009004\",\"method\":\"POST\"}",
+   "calls(CA00000000000000000000000000009004).update {\"status\":\"completed\"}"
+  ],
+  "twiml": [
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">This call may be unsafe. We have paused the caller. Do not share codes or move money. Anna has been notified.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait?callId=CA00000000000000000000000000009004</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have notified Anna. Please wait.</Say><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009004</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>https://pallas.example/audio/wait-music.mp3</Play><Redirect method=\"POST\">https://pallas.example/api/voice/twiml/wait-loop?callId=CA00000000000000000000000000009004</Redirect></Response>",
+   "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">We have ended the call to keep you safe. Anna will call you back.</Say><Hangup/></Response>"
+  ],
+  "states": [
+   "held/waiting/-",
+   "held/waiting/end:timeout:sent",
+   "held/waiting/end:timeout:sent"
+  ],
+  "log": [
+   "Incoming call from +43699000000",
+   "Dialing Maria",
+   "Conference started: both phones connected",
+   "Protected person joined the conference",
+   "Risk HIGH (rules_only, Claude unavailable): asks to move or hand over money; asks for codes or passwords",
+   "HIGH risk: holding the caller",
+   "Hold requested (warning follows)",
+   "Caller is on hold (confirmed by Twilio)",
+   "Warning requested for the protected person",
+   "SMS sent to caregiver (SMfake)",
+   "Caregiver alert (paused): sms sent",
+   "Protected person hears the warning",
+   "Decision: end (timeout)",
+   "Caller disconnected, protected person -> ended-timeout"
+  ]
+ }
+}

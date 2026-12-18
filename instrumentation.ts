@@ -5,7 +5,10 @@
 // (README) still connects calls.
 
 export async function register() {
-  const { configProblems } = await import("./lib/env");
+  const { configProblems, pallasConfigProblem } = await import("./lib/env");
+  // Not fatal: the HIGH flow falls back to the recorded warning.
+  const pallas = pallasConfigProblem();
+  if (pallas) console.error(`[pallas] ${pallas}: using the recorded warning instead of the agent`);
   const problems = configProblems();
   if (problems.length) {
     const message = `Pallas is not configured:\n  - ${problems.join("\n  - ")}\nSee .env.example.`;

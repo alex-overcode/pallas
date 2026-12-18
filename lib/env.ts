@@ -70,6 +70,26 @@ export function configProblems(): string[] {
   return problems;
 }
 
+/** Dial target for the Pallas agent: an E.164 number or a sip: URI. */
+export function pallasTargetKind(target: string): "number" | "sip" | null {
+  if (/^\+[1-9]\d{6,14}$/.test(target)) return "number";
+  if (/^sip:[^\s<>"]+$/i.test(target)) return "sip";
+  return null;
+}
+
+/**
+ * PALLAS_ENABLED=true needs a valid PALLAS_DIAL_TARGET and PALLAS_API_SECRET.
+ * Not a startup blocker: with a problem the HIGH flow uses the recorded warning
+ * (see instrumentation.ts and lib/decision.ts). Never contains a value.
+ */
+export function pallasConfigProblem(): string | null {
+  if (!env.pallasEnabled) return null;
+  const missing = ["PALLAS_DIAL_TARGET", "PALLAS_API_SECRET"].filter((n) => !process.env[n]?.trim());
+  if (missing.length) return `PALLAS_ENABLED=true but ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not set`;
+  if (!pallasTargetKind(env.pallasDialTarget)) return "PALLAS_DIAL_TARGET must be an E.164 number (+43...) or a sip: URI";
+  return null;
+}
+
 function number(name: string, fallback: number): number {
   const raw = process.env[name];
   const n = raw ? Number(raw) : NaN;
@@ -179,6 +199,22 @@ export const env = {
   get amdEnabled() {
     const v = (process.env.AMD_ENABLED ?? "").trim().toLowerCase();
     return !(v === "false" || v === "0" || v === "off" || v === "no");
+  },
+
+  // Pallas voice agent: talks to the protected person while the caller is on hold (HIGH flow).
+  /** PALLAS_ENABLED=true turns it on; default off (the recorded warning, as before). */
+  get pallasEnabled() {
+    return (process.env.PALLAS_ENABLED ?? "").trim().toLowerCase() === "true";
+  },
+  get pallasDialTarget() {
+    return (process.env.PALLAS_DIAL_TARGET || "").trim();
+  },
+  get pallasApiSecret() {
+    return process.env.PALLAS_API_SECRET || "";
+  },
+  /** Ring time for the agent before the recorded warning takes over (Twilio <Dial timeout>). */
+  get pallasAnswerTimeoutSeconds() {
+    return Math.min(number("PALLAS_ANSWER_TIMEOUT_SECONDS", 10), 600);
   },
 
   // Upstash QStash: durable 90 s caregiver timeout (lib/scheduler.ts). Optional.

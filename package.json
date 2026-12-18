@@ -13,10 +13,11 @@
     "simulate": "tsx scripts/simulate.ts",
     "test:calls": "tsx scripts/test-calls.ts",
     "test:frontend": "tsx --test app/_pallas/pause.test.ts app/demo/scenario.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run test:frontend && npm run test:risk && npm run simulate && npm run test:calls && npm run test:reaudit && npm run test:telegram",
+    "check": "npm run typecheck && npm run lint && npm run test:frontend && npm run test:risk && npm run simulate && npm run test:calls && npm run test:reaudit && npm run test:telegram && npm run test:pallas",
     "test:redis:live": "tsx scripts/test-redis-live.ts",
     "test:reaudit": "tsx scripts/test-reaudit.ts",
     "test:telegram": "tsx scripts/test-telegram.ts",
+    "test:pallas": "tsx scripts/test-pallas.ts",
     "telegram:setup": "tsx scripts/telegram-setup.ts",
     "telegram:test": "tsx scripts/telegram-test.ts"
   },
