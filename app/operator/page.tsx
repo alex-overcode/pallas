@@ -10,7 +10,8 @@ import { acceptResponse, newGate, takeTicket } from "@/lib/poll";
 import type { OperatorAction as Action } from "@/lib/state";
 import type { OperatorView } from "@/lib/view";
 import { Icon } from "../_pallas/brand";
-import { ConsoleHeader, Dashboard, EmptyState } from "../_pallas/dashboard";
+import { Dashboard } from "../_pallas/dashboard";
+import { Console, EmptyState } from "../_pallas/console";
 import s from "../_pallas/dashboard.module.css";
 
 export default function OperatorPage() {
@@ -75,19 +76,16 @@ export default function OperatorPage() {
 
   const errors = [loadError && `Cannot refresh · ${loadError}`, actionError].filter(Boolean).join(" · ");
   return (
-    <div className={s.console}>
-      <ConsoleHeader />
-      <main className={s.main}>
-        {!call ? <EmptyState loading={loading} error={loadError} /> : (
-          <Dashboard call={call} busy={busy} error={errors} onAction={act}
-            caregiverAction={call.decisionUrl && !call.decided && !call.ended && call.caller !== "ended" && (
-              <a className={s.decision} href={call.decisionUrl} target="_blank" rel="noopener noreferrer">
-                Open caregiver decision <Icon name="diagonal" size={16} />
-              </a>
-            )}
-          />
-        )}
-      </main>
-    </div>
+    <Console active={!!call}>
+      {!call ? <EmptyState loading={loading} error={loadError} /> : (
+        <Dashboard key={call.id} call={call} busy={busy} error={errors} onAction={act}
+          caregiverAction={call.decisionUrl && !call.decided && !call.ended && call.caller !== "ended" && (
+            <a className={s.decision} href={call.decisionUrl} target="_blank" rel="noopener noreferrer">
+              Open caregiver decision <Icon name="diagonal" size={16} />
+            </a>
+          )}
+        />
+      )}
+    </Console>
   );
 }

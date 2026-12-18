@@ -2,10 +2,14 @@
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { autoEndCountdown } from "@/lib/countdown";
-import type { CaregiverAction, OperatorAction } from "@/lib/state";
+import type { CaregiverAction } from "@/lib/state";
 import type { OperatorView } from "@/lib/view";
 import { Icon } from "../_pallas/brand";
-import { clock, ConsoleHeader, Dashboard } from "../_pallas/dashboard";
+import { clock } from "../_pallas/call-state";
+import { Console } from "../_pallas/console";
+import { Dashboard } from "../_pallas/dashboard";
+import { Medallion } from "../_pallas/medallion";
+import { PoliceSimulation } from "../_pallas/police-simulation";
 import s from "../_pallas/dashboard.module.css";
 import d from "./demo.module.css";
 import { begin, simulate, type Scenario } from "./scenario";
@@ -25,9 +29,10 @@ function CaregiverDialog({ call, decide, close }: {
     <dialog ref={dialog} className={d.dialog} aria-labelledby="caregiver-heading"
       onCancel={close}>
       <div>
-        <div className={d.caption}>Simulated caregiver view</div>
+        <div className="eyebrow">Simulated caregiver view</div>
         <button aria-label="Close caregiver view" onClick={close}><Icon name="close" /></button>
       </div>
+      <Medallion tone={call.decision ? "safe" : "threat"} still={!!call.ended} />
       <h2 id="caregiver-heading">Suspicious call to {call.protectedName}</h2>
       <p>The caller asked for a money transfer and a verification code.</p>
       {call.decision ? (
@@ -37,68 +42,72 @@ function CaregiverDialog({ call, decide, close }: {
       ) : call.pending || !left ? <p role="status">Waiting for confirmation…</p> : (
         <>
           <p>Caller on hold · Auto end in <strong>{clock(left)}</strong></p>
-          <button onClick={() => decide("end")}><Icon name="end" /> End the call</button>
-          <button onClick={() => decide("talk")}><Icon name="phone" /> Talk privately with {call.protectedName}</button>
-          <button onClick={() => confirm ? decide("reconnect") : setConfirm(true)}>
+          <button className="pill danger" onClick={() => decide("end")}><Icon name="end" /> End the call</button>
+          <button className="pill" onClick={() => decide("talk")}><Icon name="phone" /> Talk privately with {call.protectedName}</button>
+          <button className="pill ghost" onClick={() => confirm ? decide("reconnect") : setConfirm(true)}>
             <Icon name="reconnect" />{confirm ? "Yes, reconnect the caller" : "Reconnect"}
           </button>
           {confirm && <p>The caller will be able to speak to {call.protectedName} again.</p>}
         </>
       )}
+      <PoliceSimulation />
     </dialog>
   );
 }
 
-function SampleCall({ scenario }: { scenario: Scenario }) {
-  const [call, dispatch] = useReducer(simulate, scenario, begin);
+export default function DemoPage() {
+  const [run, setRun] = useState(0);
+  const [paused, setPaused] = useState(false);
   const [showCaregiver, setShowCaregiver] = useState(false);
-  useEffect(() => {
-    if (call.ended) return;
-    const start = Date.now();
-    const timer = setInterval(() => dispatch({ type: "tick", now: Date.now() - start }), 1000);
-    return () => clearInterval(timer);
-  }, [call.ended]);
+  const [call, dispatch] = useReducer(
+    (state: ReturnType<typeof begin>, input: Parameters<typeof simulate>[1] | { type: "start"; scenario: Scenario }) =>
+      input.type === "start" ? begin(input.scenario) : simulate(state, input),
+    "bank" as Scenario, begin,
+  );
+  const elapsed = useRef(0);
 
-  const disabled: OperatorAction[] = [];
-  if (call.caller !== "connected") disabled.push("hold");
-  if (call.caller !== "held") disabled.push("reconnect");
-  if (call.caller !== "held" || call.protected !== "connected") disabled.push("warn");
-  if (call.pending) disabled.push("hold", "warn", "end", "reconnect");
+  useEffect(() => {
+    if (paused || call.ended) return;
+    const origin = performance.now() - elapsed.current;
+    const timer = setInterval(() => {
+      elapsed.current = performance.now() - origin;
+      dispatch({ type: "tick", now: elapsed.current });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [paused, call.ended, run]);
+
+  function start(scenario: Scenario) {
+    elapsed.current = 0;
+    setRun(n => n + 1);
+    setShowCaregiver(false);
+    setPaused(false);
+    dispatch({ type: "start", scenario });
+  }
 
   return (
-    <>
-      <Dashboard call={call} simulation disabled={disabled}
-        onAction={(action) => dispatch({ type: "operator", action })}
+    <Console scenarios={<>
+      <button aria-pressed={call.scenario === "bank"} onClick={() => start("bank")}>Bank impersonation</button>
+      <button aria-pressed={call.scenario === "advice"} onClick={() => start("advice")}>Safety advice</button>
+    </>} playback={<>
+      <button className="pill" aria-label={call.ended ? "Start simulation" : paused ? "Resume simulation" : "Pause simulation"}
+        onClick={() => call.ended ? start(call.scenario) : setPaused(!paused)}>
+        <Icon name={paused || call.ended ? "play" : "hold"} size={15} />
+        <span>{call.ended ? "Start" : paused ? "Resume" : "Pause"}</span>
+      </button>
+      <button className="pill" aria-label="Restart simulation" title="Restart simulation" onClick={() => start(call.scenario)}>
+        <Icon name="restart" size={16} />
+      </button>
+    </>}>
+      <Dashboard key={run} call={call} simulation paused={paused}
+        onAction={action => dispatch({ type: "operator", action })}
         caregiverAction={!!call.deadlineAt && !call.decided && (
-          <button className={s.decision} disabled={!!call.pending} onClick={() => setShowCaregiver(true)}>
+          <button className={s.decision} disabled={paused || !!call.pending} onClick={() => setShowCaregiver(true)}>
             Open caregiver view <Icon name="diagonal" size={16} />
           </button>
         )}
       />
       {showCaregiver && <CaregiverDialog call={call} close={() => setShowCaregiver(false)}
-        decide={(action) => dispatch({ type: "caregiver", action })} />}
-    </>
-  );
-}
-
-export default function DemoPage() {
-  const [scenario, setScenario] = useState<Scenario>("bank");
-  const [run, setRun] = useState(0);
-  return (
-    <div className={s.console}>
-      <ConsoleHeader simulation />
-      <main className={s.main}>
-        <div className={d.bar}>
-          <span className={d.caption}>Scripted scenario</span>
-          <div className={d.scenarios} role="group" aria-label="Scripted scenario">
-            <button aria-pressed={scenario === "bank"} onClick={() => setScenario("bank")}>Bank impersonation</button>
-            <button aria-pressed={scenario === "advice"} onClick={() => setScenario("advice")}>Safety advice</button>
-          </div>
-          <button className={d.restart} onClick={() => setRun(run + 1)}><Icon name="restart" size={16} />Restart</button>
-        </div>
-        {/* Each run owns its timer, state and dialog. Nothing carries over on restart. */}
-        <SampleCall key={scenario + run} scenario={scenario} />
-      </main>
-    </div>
+        decide={action => dispatch({ type: "caregiver", action })} />}
+    </Console>
   );
 }

@@ -5,13 +5,16 @@ import s from "./brand.module.css";
 export function Brand() {
   return (
     <Link href="/" className={s.brand} aria-label="Pallas home">
-      <Image src="/pallas/helmet.svg" alt="" width={36} height={40} unoptimized />
+      <Image src="/pallas/owl.svg" alt="" width={28} height={28} unoptimized />
       PALLAS
     </Link>
   );
 }
 
 const paths = {
+  expand: "M8 3H3v5M16 3h5v5M3 16v5h5m8 0h5v-5",
+  police: "M12 2 3.5 5.5V11c0 5.5 4.5 9.5 8.5 11 4-1.5 8.5-5.5 8.5-11V5.5zM12 7l1.3 2.7 3 .4-2.2 2.1.5 3-2.6-1.4-2.6 1.4.5-3-2.2-2.1 3-.4z",
+  arrow: "M3 12h18m-7-7 7 7-7 7",
   diagonal: "M5 19 19 5M6 5h13v13",
   down: "M12 3v18M5 14l7 7 7-7",
   up: "M12 21V3M5 10l7-7 7 7",

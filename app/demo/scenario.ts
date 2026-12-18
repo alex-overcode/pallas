@@ -11,27 +11,39 @@ export type Input =
 type Sample = OperatorView & { scenario: Scenario; speechTime: number };
 
 const speech = {
-  bank: ["This is your bank.", "Move your money to a safe account and read me the code we just sent."],
-  advice: ["We will never ask you to tell us your PIN.", "Never tell anyone your PIN."],
+  bank: ["Good morning. How are you today?", "I’m calling from your bank’s security team.",
+    "There’s a problem with your account. We need to act right away.",
+    "Move your money to a safe account and read me the verification code we just sent."],
+  advice: ["Good morning. How are you today?", "I’m calling with a reminder from your bank.",
+    "We will never ask you to tell us your PIN.", "Never share a verification code with anyone, even someone from the bank."],
 };
 
-const assessment: Record<Scenario, RiskState> = {
-  bank: {
-    level: "HIGH", action: "hold_and_alert", claimedIdentity: "your bank",
-    reasons: ["Asks for a transfer to a “safe account”", "Requests a verification code"],
-    evidence: speech.bank[1], source: "rules_only", claudeAvailable: false, aiInstruction: false, at: 6000,
-  },
-  advice: {
-    level: "LOW", action: "none", claimedIdentity: "",
-    reasons: ["The caller warns against sharing a PIN.", "No request for money or information."],
-    evidence: speech.advice[1], source: "rules_only", claudeAvailable: false, aiInstruction: false, at: 6000,
-  },
-};
+function review(c: Sample, index: number): Sample {
+  const bank = c.scenario === "bank";
+  const urgent = bank && index === 2;
+  const high = bank && index === 3;
+  const line = speech[c.scenario][index];
+  const risk: RiskState = {
+    level: high ? "HIGH" : urgent ? "MEDIUM" : "LOW",
+    action: high ? "hold_and_alert" : urgent ? "warn_operator" : "none",
+    claimedIdentity: index ? (bank ? "the bank’s security team" : "a bank representative") : "",
+    reasons: high ? ["Requests a transfer to a “safe account”", "Asks for a private verification code"]
+      : urgent ? ["The caller is pressing for immediate action on a bank account."]
+      : index >= 2 ? ["The caller advises against sharing secrets and asks for no personal information."]
+      : ["No request for money or private information so far."],
+    evidence: line, source: "claude+rules", claudeAvailable: true, aiInstruction: false, at: c.now,
+  };
+  if (high) {
+    return request(event({ ...c, risk, highAt: c.now }, "High risk · transfer and code requests"), "hold", "engine");
+  }
+  return event({ ...c, risk }, urgent ? "Medium risk · pressure to act now"
+    : index === 1 ? "Caller claims to represent a bank" : index >= 2 ? "Low risk · safety advice" : "Low risk · greeting");
+}
 
 export function begin(scenario: Scenario): Sample {
   return {
     scenario, speechTime: 0, id: "sample", createdAt: 0, now: 0,
-    callerSid: "", conferenceName: "", caller: "connected", protected: "connected",
+    callerSid: "", protectedSid: "sample", conferenceName: "", caller: "connected", protected: "connected",
     protectedName: "Elena", caregiverName: "Alex", from: "+43 ••• •• 42",
     transcription: "on", transcript: [], events: ["0:00 Sample call connected"], decided: false,
   };
@@ -103,34 +115,20 @@ function step(previous: Sample): Sample {
     if (c.protected === "warning") return event({ ...c, protected: "waiting" }, "Elena is waiting with music");
     return c;
   }
-  if (c.caller !== "connected" || c.risk) return c;
+  if (c.caller !== "connected" || c.speechTime >= 16_000) return c;
 
   c.speechTime += 1000;
-  const [first, second] = speech[c.scenario];
-  switch (c.speechTime) {
-    case 1000:
-      c.partial = first.split(" ").slice(0, 3).join(" ");
-      break;
-    case 2000:
-      c.partial = "";
-      c.transcript = [{ t: c.now, text: first }];
-      break;
-    case 3000:
-    case 4000:
-      c.partial = second.split(" ").slice(0, c.speechTime === 3000 ? 3 : 7).join(" ");
-      break;
-    case 5000:
-      c.partial = "";
-      c.transcript = [...c.transcript, { t: c.now, text: second }];
-      break;
-    case 6000:
-      c.risk = { ...assessment[c.scenario], at: c.now };
-      if (c.scenario === "bank") {
-        c.highAt = c.now;
-        return request(event(c, "High risk · transfer and code requests"), "hold", "engine");
-      }
-      return event(c, "Low risk · safety advice. Call continues.");
+  // Four seconds per phrase, including provisional speech and a review beat.
+  const index = Math.floor((c.speechTime - 1) / 4000);
+  const line = speech[c.scenario][index];
+  const beat = c.speechTime % 4000;
+  if (beat === 0) return review(c, index);
+  if (beat === 3000) {
+    c.partial = "";
+    c.transcript = [...c.transcript, { t: c.now, text: line }];
+    return c;
   }
+  c.partial = line.split(" ").slice(0, beat === 1000 ? 3 : 7).join(" ");
   return c;
 }
 
