@@ -180,7 +180,12 @@ export async function afterCallerHeld(before: CallState, after: CallState, sourc
 async function warningTarget(call: CallState): Promise<"warn" | "pallas"> {
   if (!env.pallasEnabled || !call.highAt) return "warn";
   const problem = pallasConfigProblem();
-  if (!problem) return "pallas";
+  if (!problem) {
+    if (!env.qstashToken) {
+      await log(call.id, "QStash not configured: while B talks to Pallas the timeout relies on the operator / caregiver page polls");
+    }
+    return "pallas";
+  }
   console.error(`[pallas] ${problem}: using the recorded warning`);
   await log(call.id, `Pallas agent not configured (${problem}): recorded warning instead`);
   return "warn";
@@ -267,9 +272,12 @@ export async function decide(
   by: DecisionState["by"],
 ): Promise<DecisionResult> {
   // Phase check and "first decision wins" in one atomic step.
+  // The timeout while B talks to the Pallas agent: end the caller only ("talk": B goes to the
+  // caregiver when the agent call is over). Chosen atomically with the claim.
+  const chosen = by === "timeout" && action === "end" ? timeoutAction : action;
   let claimed: Awaited<ReturnType<typeof claimDecision>>;
   try {
-    claimed = await claimDecision(callId, action, by, (c) => {
+    claimed = await claimDecision(callId, chosen, by, (c) => {
       if (c.ended || c.caller === "ended") return { status: 409, error: "The call has already ended" };
       if (by === "timeout" ? c.caller !== "held" : !readyForDecision(c)) {
         return { status: 409, error: "The call is not paused yet. Try again in a moment." };
@@ -283,11 +291,15 @@ export async function decide(
   }
   if (!("decision" in claimed)) return { ok: false, ...claimed };
   const { decision, call } = claimed;
+  action = decision.action;
+  // Only the timeout leaves B with the agent; the caregiver's own buttons interrupt the agent.
+  const keepWithAgent = by === "timeout" && action === "talk";
 
   await log(callId, `Decision: ${action} (${by})`);
+  if (keepWithAgent) await log(callId, `Timeout while ${env.protectedName} talks to Pallas: ending the caller only, the caregiver follows the agent`);
   try {
     if (action === "end") await endCallerAndTell(call, by === "timeout" ? "ended-timeout" : "ended");
-    else if (action === "talk") await endCallerAndTell(call, "caregiver");
+    else if (action === "talk") await endCallerAndTell(call, "caregiver", { keepProtected: keepWithAgent });
     else await reconnect(call, by === "operator" ? "operator" : "caregiver");
   } catch (err) {
     const error = errorText(err);
@@ -303,6 +315,9 @@ export async function decide(
   return { ok: true, call: (await getCall(callId)) ?? call };
 }
 
+/** What the timeout does, decided on the state it is claimed in. */
+export const timeoutAction = (c: CallState): CaregiverAction => (c.protected === "with_agent" ? "talk" : "end");
+
 /**
  * The Pallas agent's call with B ended normally (agent hung up, or B pressed *):
  * B is put through to the caregiver, exactly like the caregiver's "Talk to"
@@ -317,8 +332,10 @@ export async function claimAgentHandoff(
   let claimed: Awaited<ReturnType<typeof claimDecision>>;
   try {
     claimed = await claimDecision(callId, "talk", "pallas", (c) => {
-      if (c.ended || c.caller === "ended") return { status: 409, error: "The call has already ended" };
-      if (c.protected !== "with_agent" || !readyForDecision(c)) return { status: 409, error: "B is not with the agent" };
+      if (c.ended) return { status: 409, error: "The call has already ended" };
+      if (c.protected !== "with_agent" || !c.protectedSid) return { status: 409, error: "B is not with the agent" };
+      // The caller is on hold, or already hung up while B talked to the agent: B still goes to the caregiver.
+      if (c.caller !== "held" && c.caller !== "ended") return { status: 409, error: "The call is not paused" };
       return null;
     });
   } catch (err) {
@@ -332,6 +349,15 @@ export async function claimAgentHandoff(
 
 /** After the handoff's TwiML went out: end the caller (confirmed by Twilio) and settle the decision. */
 export async function finishAgentHandoff(call: CallState, decision: DecisionState): Promise<void> {
+  if (call.caller === "ended") {
+    // The caller hung up while B talked to the agent: nothing to end, nothing Twilio will confirm.
+    await transitionOrRecord(call.id, "confirm handoff", (c) =>
+      c.decision && c.decision.at === decision.at && c.decision.by === decision.by && c.decision.status !== "confirmed"
+        ? { decision: { ...c.decision, status: "confirmed" } }
+        : null,
+    );
+    return;
+  }
   try {
     await hangUpConfirmed(call.callerSid);
     await log(call.id, "Caller disconnected, protected person -> caregiver");

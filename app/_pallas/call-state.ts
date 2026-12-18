@@ -42,6 +42,9 @@ export function describeCall(c: OperatorView): Message {
     voice: c.endReason || "You can review the transcript and call history below." };
   if (c.protected === "with_caregiver") return { tone: "safe", status: "Private call",
     title: `${name} is speaking with ${c.caregiverName}.`, voice: "The original caller is disconnected." };
+  if (c.protected === "with_agent" && c.caller === "ended") return { tone: "safe", status: "Talking to Pallas",
+    title: `${name} is talking to Pallas.`,
+    voice: `The caller is disconnected. I’ll connect ${name} with ${c.caregiverName} when they finish.` };
   if (c.caller === "ended") return { tone: "idle", status: "Caller disconnected",
     title: "The caller has left.", voice: "You can review the call history below." };
   if (c.caller === "held") {

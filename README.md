@@ -141,9 +141,11 @@ Flow:
 1. After a HIGH hold is confirmed, B is redirected to `/api/voice/twiml/pallas`: `<Dial>` the target with `timeout` = `PALLAS_ANSWER_TIMEOUT_SECONDS`, `callerId` = `TWILIO_PHONE_NUMBER`, `hangupOnStar` (B can press `*` to leave), `timeLimit` 600 s, `action` = `/api/voice/twiml/pallas-done`. B's leg is `with_agent`; the operator page, the caregiver page and the Telegram alert show “Maria is talking to Pallas” (the Telegram buttons stay).
 2. `/api/voice/twiml/pallas-done`:
    - agent did not answer (`busy`, `no-answer`, `failed`, `canceled`): the recorded warning, then the waiting loop (`Pallas agent unavailable: <status>`);
-   - agent answered and the call is over (the agent hung up or B pressed `*`): if nobody has decided yet, B is put through to the caregiver exactly like **Talk to …**, with actor `pallas` (`Pallas agent finished -> connecting caregiver`). The caller is ended;
-   - a decision already exists (caregiver, operator or timeout) or the caller has left: that is followed, as in every waiting loop. The first decision wins; repeated callbacks change nothing. B is never reconnected to the caller by the agent's end.
-3. The caregiver's End / Talk / Reconnect and the 90 s timeout work while B is with the agent: they redirect B's leg, which ends the agent call.
+   - agent answered and the call is over (the agent hung up or B pressed `*`): if nobody has decided yet, B is put through to the caregiver exactly like **Talk to …**, with actor `pallas` (`Pallas agent finished -> connecting caregiver`). The caller is ended — or, if the caller already hung up while B talked to the agent, B is still put through to the caregiver;
+   - a decision already exists (caregiver, operator or the timeout's "talk"): that is followed, as in every waiting loop. The first decision wins; repeated callbacks change nothing. B is never reconnected to the caller by the agent's end;
+   - caller gone and the agent never answered: B hears that the caller left, as before.
+3. The caregiver's End / Talk / Reconnect interrupt the agent: they redirect B's leg, which ends the agent call.
+4. The 90 s timeout does **not** interrupt the agent. While B is with the agent it records `talk` (by `timeout`), ends only the caller's leg and leaves B with Pallas; when the agent call ends (answered or not), `pallas-done` follows that decision and B is put through to the caregiver. Telegram, the caregiver page and the operator page say so. Without the waiting loop, the timeout is triggered by the QStash job (scheduled with the alert, as before) and by the operator and caregiver page polls. If `QSTASH_TOKEN` is not set, the call's event log says that the timeout relies on the page polls while B talks to Pallas.
 
 Agent context: `GET /api/pallas/context` with header `X-Pallas-Secret: <PALLAS_API_SECRET>` (compared in constant time; anything else → 401, and one log line with the reason only). Redis only, no Claude or Twilio calls. Answer:
 

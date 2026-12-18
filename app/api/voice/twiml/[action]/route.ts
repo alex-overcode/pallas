@@ -6,7 +6,7 @@ import { env, pallasConfigProblem, pallasTargetKind } from "@/lib/env";
 import { background } from "@/lib/background";
 import { respondWithin, TWILIO_RESPONSE_MS } from "@/lib/deadline";
 import { claimAgentHandoff, deadlineDue, enforceDeadline, finishAgentHandoff } from "@/lib/decision";
-import { syncTelegramStatus } from "@/lib/notify/telegram-sync";
+import { syncTelegram, syncTelegramStatus } from "@/lib/notify/telegram-sync";
 import { currentDecision, decisionInForce, getCall, log, transitionOrRecord, type CallState, type ProtectedLeg } from "@/lib/state";
 import {
   readTwilioRequest,
@@ -291,14 +291,20 @@ const HANDLERS: Record<string, Handler> = {
 
   /**
    * The agent's <Dial> is over. A decision made meanwhile (caregiver, operator,
-   * timeout) or the caller leaving wins, as in every waiting loop. Unanswered:
-   * the recorded warning, then wait. Answered and over: B is put through to the
-   * caregiver ("talk", actor pallas). Idempotent; never reconnects B to the caller.
+   * or the timeout's "talk", which left B with the agent) wins, as in every
+   * waiting loop. Answered and over: B is put through to the caregiver ("talk",
+   * actor pallas), also when the caller hung up meanwhile. Unanswered: the
+   * recorded warning, then wait (or "caller left" if the caller is gone).
+   * Idempotent; never reconnects B to the caller.
    */
   async "pallas-done"(call, twiml, params) {
     // Twilio's DialCallStatus; only [a-z-] reaches the log.
     const status = (params.DialCallStatus || "failed").replace(/[^a-z-]/gi, "").slice(0, 20) || "unknown";
-    if (outcome(call, twiml)) {
+    const answered = status === "completed" || status === "answered";
+    const decided = decisionInForce(currentDecision(call));
+    // The caller hung up while B talked to the agent: B goes to the caregiver, not "caller left".
+    const callerGoneWithAgent = answered && !decided && !call.ended && call.caller === "ended" && call.protected === "with_agent";
+    if (!callerGoneWithAgent && outcome(call, twiml)) {
       await log(call.id, `Pallas agent finished (${status}) -> following the decision / call state`);
       return;
     }
@@ -307,7 +313,7 @@ const HANDLERS: Record<string, Handler> = {
       return;
     }
     // Twilio: completed / answered = the agent took the call; busy, no-answer, failed, canceled = it did not.
-    if (status !== "completed" && status !== "answered") {
+    if (!answered) {
       await log(call.id, `Pallas agent unavailable: ${status}`);
       await protectedIs(call, "warning");
       await log(call.id, "Protected person hears the warning");
@@ -322,7 +328,7 @@ const HANDLERS: Record<string, Handler> = {
       twiml.redirect({ method: "POST" }, next(call, "caregiver"));
       background(async () => {
         await finishAgentHandoff(handoff.call, handoff.decision);
-        await syncTelegramStatus(call.id);
+        await syncTelegram(call.id);
       });
       return;
     }

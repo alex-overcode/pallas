@@ -11,7 +11,7 @@
 // was recorded from the code before this feature (see SNAPSHOT_FILE).
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { check, CONF, count, fakeScheduler, fakeTwilio, finish, requests, sid, start, twilioPost } from "./harness";
+import { check, CONF, count, fakeScheduler, fakeTwilio, finish, qstashRequest, requests, scheduled, sid, start, twilioPost } from "./harness";
 
 const ONLY = process.env.ONLY?.split(",").map((s) => s.trim().toUpperCase());
 const SNAPSHOT_FILE = "scripts/snapshots/high-flow-pallas-off.json";
@@ -102,10 +102,15 @@ async function main() {
   const hangupRe = (who: string) => new RegExp(`calls\\(${who}\\)\\.update \\{"status":"completed"\\}`);
   const unholdRe = (A: string) => new RegExp(`participants\\(${A}\\)\\.update \\{"hold":false\\}`);
   const logOf = async (A: string) => (await state.getLog(A, 200)).map((l: string) => l.slice(9));
+  /** Twilio: the caller's participant left the conference (hung up). */
+  const callerLeaves = async (A: string) => {
+    await conf(A, { StatusCallbackEvent: "participant-leave", CallSid: A, ParticipantLabel: "caller" });
+    await settleBackground();
+  };
 
   const ctx = {
     state, decision, twiml, conf, connectedCall, goHigh, holdConfirmed, heldCall, agentCall,
-    redirectRe, hangupRe, unholdRe, logOf, settleBackground, requests, count,
+    redirectRe, hangupRe, unholdRe, logOf, settleBackground, requests, count, callerLeaves,
   };
   for (const [id, run] of SECTIONS) {
     if (ONLY && !ONLY.includes(id)) continue;
@@ -267,7 +272,7 @@ SECTIONS.push([
 // ---- P3: pallas-done: every DialCallStatus, the caregiver handoff, idempotency ----
 SECTIONS.push([
   "P3",
-  async ({ state, twiml, agentCall, redirectRe, hangupRe, logOf, requests, count }: Ctx) => {
+  async ({ state, twiml, agentCall, redirectRe, hangupRe, logOf, requests, count, callerLeaves }: Ctx) => {
     setPallas(PALLAS_ON);
     for (const st of ["no-answer", "busy", "failed", "canceled"]) {
       const { A, B } = await agentCall();
@@ -306,17 +311,27 @@ SECTIONS.push([
       check(docs.every((d) => /\/twiml\/caregiver\?/.test(d)) && count(hangupRe(A)) === 1, "parallel callbacks -> one handoff, both answers send B to the caregiver");
     }
     {
-      // The caller hung up while B talked to the agent: no caregiver call, B hears that the caller left.
+      // The caller hung up while B talked to the agent: when the agent call ends, B goes to the caregiver.
       const { A, B } = await agentCall();
-      await (await import("../app/api/voice/status/route")).POST(
-        twilioPost(`/api/voice/status?callId=${A}`, { ConferenceSid: CONF, StatusCallbackEvent: "participant-leave", CallSid: A, ParticipantLabel: "caller" }),
-      );
       const from = requests.length;
+      await callerLeaves(A);
       const c0 = await state.getCall(A);
-      check(c0.protected === "with_agent", "caller left: B stays with the agent (not cut off)", c0.protected);
+      check(c0.protected === "with_agent" && !c0.ended && !requests.slice(from).some((r: string) => r.includes(`calls(${B})`)), "caller left: B stays with the agent (not redirected, not cut off)", c0.protected);
       const doc = await twiml("pallas-done", A, { DialCallStatus: "completed", DialCallDuration: "30" });
-      check(/<Hangup/.test(doc) && !/caregiver|join/.test(doc), "caller gone: B hears 'caller left', no caregiver call, no reconnect", doc);
-      check(!(await state.getCall(A)).decision && !requests.slice(from).some((r: string) => redirectRe(B, "join").test(r)), "caller gone: no decision taken");
+      check(new RegExp(`/api/voice/twiml/caregiver\\?callId=${A}`).test(doc) && !/<Hangup|join/.test(doc), "caller gone, agent call over: B is put through to the caregiver", doc);
+      const d = (await state.getCall(A)).decision;
+      check(d?.action === "talk" && d.by === "pallas" && d.status === "confirmed", "caller gone: decision talk by pallas, confirmed (nothing left to end)", d);
+      check(count(hangupRe(A)) === 0 && !requests.slice(from).some((r: string) => redirectRe(B, "join").test(r)), "caller gone: no hang-up request for the caller, no reconnect");
+      check((await logOf(A)).some((l: string) => /-> connecting caregiver$/.test(l)), "caller gone: log 'Pallas agent finished -> connecting caregiver'");
+      const again = await twiml("pallas-done", A, { DialCallStatus: "completed", DialCallDuration: "30" });
+      check(/\/twiml\/caregiver\?/.test(again) && (await state.getCall(A)).decision.at === d.at, "caller gone: repeated callback changes nothing");
+    }
+    {
+      // Caller gone and the agent never answered: as before, B hears that the caller left (no warning, no caregiver call).
+      const { A } = await agentCall();
+      await callerLeaves(A);
+      const doc = await twiml("pallas-done", A, { DialCallStatus: "no-answer" });
+      check(/<Hangup/.test(doc) && !/caregiver|join|wait/.test(doc) && !(await state.getCall(A)).decision, "caller gone, agent unanswered: 'caller left', no decision", doc);
     }
   },
 ]);
@@ -330,19 +345,13 @@ SECTIONS.push([
       { kind: "end", next: "ended", after: /<Hangup/ },
       { kind: "talk", next: "caregiver", after: /\/twiml\/caregiver\?/ },
       { kind: "reconnect", next: "join", after: /\/twiml\/join\?/ },
-      { kind: "timeout", next: "ended-timeout", after: /<Hangup/ },
     ] as const;
     for (const { kind, next, after } of cases) {
       const { A, B } = await agentCall();
       check(decision.readyForDecision(await state.getCall(A)), `${kind}: the caregiver can decide while B is with the agent`);
       const from = requests.length;
-      if (kind === "timeout") {
-        await state.updateCall(A, { deadlineAt: Date.now() - 1 });
-        await decision.enforceDeadline((await state.getCall(A))!);
-      } else {
-        const r = await decision.decide(A, kind, "caregiver");
-        check(r.ok, `${kind}: decision accepted`, r);
-      }
+      const r = await decision.decide(A, kind, "caregiver");
+      check(r.ok, `${kind}: decision accepted`, r);
       await settleBackground();
       const sent = requests.slice(from);
       check(sent.some((r: string) => redirectRe(B, next).test(r)), `${kind}: B's leg redirected to ${next} (ends the agent leg)`, sent);
@@ -477,6 +486,100 @@ SECTIONS.push([
     check(protectedLabel.with_agent === "Talking to Pallas", "operator page: B's leg label");
     const acts = actionsFor(view);
     check(acts.includes("reconnect") && !acts.includes("warn"), "operator page: Reconnect offered, Warn not (B is already outside)", acts);
+  },
+]);
+
+// ---- P7: the timeout while B is with the agent: the caller is ended, B stays with Pallas,
+//      and goes to the caregiver when the agent call ends ----
+SECTIONS.push([
+  "P7",
+  async ({ state, decision, twiml, agentCall, heldCall, redirectRe, hangupRe, logOf, settleBackground, requests, count, callerLeaves }: Ctx) => {
+    setPallas(PALLAS_ON);
+    const deadlineRoute = await import("../app/api/internal/deadline/route");
+    const callsRoute = await import("../app/api/calls/[id]/route");
+    const decisionRoute = await import("../app/api/decision/route");
+    const triggers: [string, (A: string) => Promise<unknown>][] = [
+      ["QStash delivery", async (A) => deadlineRoute.POST(await qstashRequest("/api/internal/deadline", JSON.stringify({ callId: A })))],
+      ["operator page poll", async () => callsRoute.GET(new Request("https://pallas.example/api/calls/current"), { params: Promise.resolve({ id: "current" }) })],
+      ["caregiver page poll", async (A) => {
+        const token = (await state.getCall(A)).token;
+        return decisionRoute.POST(new Request("https://pallas.example/api/decision", { method: "POST", body: JSON.stringify({ token }) }));
+      }],
+    ];
+    for (const [via, fire] of triggers) {
+      const before = scheduled.length;
+      const { A, B } = await agentCall();
+      const job = scheduled.slice(before).find((j: { url: string }) => j.url.endsWith("/api/internal/deadline"));
+      check(!!job && job.delay >= 89 && job.delay <= 92, `${via}: the 90 s timeout is scheduled (QStash) while B is with the agent`, job);
+      await state.updateCall(A, { deadlineAt: Date.now() - 1 });
+      const from = requests.length;
+      await fire(A);
+      await settleBackground();
+      const sent = requests.slice(from);
+      const c = await state.getCall(A);
+      check(count(hangupRe(A)) === 1, `${via}: timeout ends the caller's leg`, sent);
+      check(!sent.some((r: string) => r.includes(`calls(${B}).update`)), `${via}: B's leg is not touched (stays with Pallas)`, sent);
+      check(c.protected === "with_agent" && c.decision?.action === "talk" && c.decision.by === "timeout", `${via}: decision talk by timeout, B with_agent`, { p: c.protected, d: c.decision });
+      check((await logOf(A)).some((l: string) => /^Timeout while Maria talks to Pallas: ending the caller only/.test(l)), `${via}: logged`);
+      await callerLeaves(A);
+      check((await state.getCall(A)).decision.status === "confirmed", `${via}: confirmed when Twilio reports the caller gone`);
+      // A second trigger after the timeout changes nothing.
+      const n = requests.length;
+      await fire(A);
+      await settleBackground();
+      check(requests.length === n && (await state.getCall(A)).decision.at === c.decision.at, `${via}: a later trigger does nothing more`, requests.slice(n));
+      const doc = await twiml("pallas-done", A, { DialCallStatus: "completed", DialCallDuration: "200" });
+      check(new RegExp(`/api/voice/twiml/caregiver\\?callId=${A}`).test(doc) && !/join|<Hangup/.test(doc), `${via}: agent call over -> B connected to the caregiver`, doc);
+      check((await state.getCall(A)).decision.by === "timeout", `${via}: the timeout's decision stays (not replaced by pallas)`);
+      check(/<Number[^>]*>\+43660000002<\/Number>/.test(await twiml("caregiver", A)), `${via}: B dials the caregiver`);
+    }
+    {
+      // Agent still ringing when the timeout fires, then never answers: B still goes to the caregiver.
+      const { A, B } = await agentCall();
+      await state.updateCall(A, { deadlineAt: Date.now() - 1 });
+      await decision.enforceDeadline(await state.getCall(A));
+      await settleBackground();
+      const doc = await twiml("pallas-done", A, { DialCallStatus: "no-answer" });
+      check(/\/twiml\/caregiver\?/.test(doc) && !/\/twiml\/wait\?/.test(doc), "timeout, then agent unanswered: caregiver (no warning)", doc);
+      check(!requests.some((r: string) => redirectRe(B, "ended-timeout").test(r)), "B never sent to 'ended-timeout'");
+    }
+    {
+      // Without the agent (B waiting after the warning) the timeout ends the whole call as before.
+      setPallas(null);
+      const { A, B } = await heldCall();
+      await twiml("warn", A);
+      await twiml("wait", A);
+      await state.updateCall(A, { deadlineAt: Date.now() - 1 });
+      const from = requests.length;
+      await decision.enforceDeadline(await state.getCall(A));
+      await settleBackground();
+      const d = (await state.getCall(A)).decision;
+      check(d?.action === "end" && d.by === "timeout" && requests.slice(from).some((r: string) => redirectRe(B, "ended-timeout").test(r)), "B waiting (no agent): timeout = end, B hears 'ended'", d);
+      setPallas(PALLAS_ON);
+    }
+    {
+      // Explicit caregiver decisions still interrupt the agent (P4); a timeout after one does nothing.
+      const { A } = await agentCall();
+      await decision.decide(A, "end", "caregiver");
+      await settleBackground();
+      await state.updateCall(A, { deadlineAt: Date.now() - 1 });
+      const n = requests.length;
+      await decision.enforceDeadline(await state.getCall(A));
+      await settleBackground();
+      check(requests.length === n && (await state.getCall(A)).decision.by === "caregiver", "caregiver decided first: the timeout does nothing");
+    }
+    // Status texts while B finishes with the agent.
+    {
+      const { telegramOutcome } = await import("../lib/notify/telegram-sync");
+      const { describeCall } = await import("../app/_pallas/call-state");
+      const base = { caller: "ended", protected: "with_agent", ended: false } as const;
+      const t1 = telegramOutcome({ ...base, decision: { action: "talk", by: "timeout", status: "confirmed", at: 1 } } as never);
+      check(/No decision in time — the caller was disconnected ✓ Maria is talking to Pallas; we will connect you with Maria afterwards\./.test(t1 ?? ""), "Telegram after the timeout: caller disconnected, Maria with Pallas, caregiver afterwards", t1);
+      const t2 = telegramOutcome({ ...base } as never);
+      check(/^The caller hung up ✓ Maria is talking to Pallas/.test(t2 ?? ""), "Telegram after the caller hung up: not 'The call has ended.'", t2);
+      const m = describeCall({ ...base, protectedName: "Maria", caregiverName: "Anna", transcript: [] } as never);
+      check(m.title === "Maria is talking to Pallas." && /connect Maria with Anna/.test(m.voice), "operator page: Maria with Pallas, caregiver afterwards", m);
+    }
   },
 ]);
 

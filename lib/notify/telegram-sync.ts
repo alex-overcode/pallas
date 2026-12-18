@@ -19,6 +19,12 @@ export function telegramOutcome(call: CallState): string | null {
       return "Call ended ✓";
     }
     if (d.action === "talk") {
+      if (call.protected === "with_agent") {
+        // The timeout (or the caller's own hang-up) ended the caller; B finishes with the agent first.
+        return d.by === "timeout"
+          ? `No decision in time — the caller was disconnected ✓ ${name} is talking to Pallas; we will connect you with ${name} afterwards.`
+          : `The caller is disconnected ✓ We will connect you with ${name} now.`;
+      }
       if (call.caregiverLeg === "connected") return `You are connected with ${name} ✓`;
       if (call.caregiverLeg === "ended") return `Your call with ${name} has finished.`;
       if (call.caregiverLeg === "busy" || call.caregiverLeg === "no-answer" || call.caregiverLeg === "failed") {
@@ -27,6 +33,9 @@ export function telegramOutcome(call: CallState): string | null {
       return "Calling you now…";
     }
     return "Reconnected ✓";
+  }
+  if (!call.ended && call.caller === "ended" && call.protected === "with_agent") {
+    return `The caller hung up ✓ ${name} is talking to Pallas; we will connect you with ${name} afterwards.`;
   }
   if (call.ended || call.caller === "ended") return "The call has ended.";
   return null;

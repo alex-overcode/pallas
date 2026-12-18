@@ -305,14 +305,20 @@ export async function scheduleCleanup(callId: string): Promise<void> {
  * Ending A never depends on B's redirect: a failed redirect is recorded, A is ended anyway,
  * and A's hang-up is retried until Twilio confirms it (throws otherwise).
  */
-export async function endCallerAndTell(call: CallState, next: "ended" | "ended-timeout" | "caregiver"): Promise<void> {
-  if (call.protectedSid && call.protected !== "ended") {
+export async function endCallerAndTell(
+  call: CallState,
+  next: "ended" | "ended-timeout" | "caregiver",
+  opts: { keepProtected?: boolean } = {},
+): Promise<void> {
+  // keepProtected: B stays where it is (the timeout while B talks to the Pallas agent);
+  // B's next TwiML (pallas-done) follows the decision.
+  if (call.protectedSid && call.protected !== "ended" && !opts.keepProtected) {
     // Redirect B first: it leaves the conference, so ending A cannot drop B.
     // If it fails, B's waiting loop delivers the same message on its next round.
     await redirectProtectedOrRecord(call, next);
   }
   await hangUpConfirmed(call.callerSid);
-  await log(call.id, `Caller disconnected, protected person -> ${next}`);
+  await log(call.id, opts.keepProtected ? `Caller disconnected, protected person stays with the Pallas agent -> ${next} afterwards` : `Caller disconnected, protected person -> ${next}`);
 }
 
 /** A pending action Twilio never confirmed: clear it and say so, instead of "pending" forever. */
@@ -342,22 +348,25 @@ export type Refusal = { status: number; error: string };
  */
 export async function claimDecision(
   id: string,
-  action: CaregiverAction,
+  action: CaregiverAction | ((c: CallState) => CaregiverAction),
   by: DecisionState["by"],
   check: (c: CallState) => Refusal | null,
 ): Promise<{ decision: DecisionState; call: CallState } | (Refusal & { call?: CallState })> {
-  const decision: DecisionState = { action, by, at: Date.now(), status: "sending" };
-  let pauseOf = "";
+  const at = Date.now();
+  let decision: DecisionState | null = null;
   let refusal: Refusal | null = null;
   const r = await transition(id, (c) => {
     refusal =
       decisionInForce(currentDecision(c)) ? { status: 409, error: "A decision has already been made" } : check(c);
-    pauseOf = c.pauseId ?? "";
-    return refusal ? null : { decision: { ...decision, ...(pauseOf ? { pauseId: pauseOf } : {}) } };
+    if (refusal) return null;
+    // Resolved in the same atomic step as the claim (the timeout's action depends on where B is).
+    const chosen = typeof action === "function" ? action(c) : action;
+    decision = { action: chosen, by, at, status: "sending", ...(c.pauseId ? { pauseId: c.pauseId } : {}) };
+    return { decision };
   });
   if (!r) return { status: 404, error: "Call not found" };
   if (refusal) return { ...(refusal as Refusal), call: r.after };
-  return { decision: { ...decision, ...(pauseOf ? { pauseId: pauseOf } : {}) }, call: r.after };
+  return { decision: decision!, call: r.after };
 }
 
 const RANK = { sending: 0, sent: 1, confirmed: 2, failed: 0 } as const;
